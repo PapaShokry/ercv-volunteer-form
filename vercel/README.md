@@ -1,5 +1,7 @@
 # ERCV volunteer form - Vercel build
 
+Live at https://ercv-volunteer-form.vercel.app (Vercel project ercv-volunteer-form, root directory vercel, production branch main). Pushes to main deploy.
+
 The same Arabic RTL volunteer registration form, the same Google Sheet, running on
 Vercel instead of Apps Script. Validations, duplicate/identity checks, the review
 queue and receipts behave exactly as the Apps Script version: the validation code
