@@ -40,3 +40,18 @@ test('assets are cached for a year', () => {
   assert.ok(rule, 'assets header rule exists');
   assert.match(JSON.stringify(rule), /immutable/);
 });
+
+test('nothing parks a control off-canvas and creates a horizontal scroll area', () => {
+  // The honeypot used left:-10000px, which in an RTL page became a 10,000px
+  // horizontal scroll area on every device.
+  assert.equal(/-10000px/.test(html), false);
+  assert.match(html, /\.honeypot\s*{[^}]*clip-path:inset\(50%\)/);
+  assert.match(html, /html, body \{ max-width:100%; overflow-x:hidden; \}/);
+});
+
+test('phone and laptop layouts are both declared', () => {
+  assert.match(html, /@media \(max-width: 599px\)/);
+  assert.match(html, /@media \(min-width: 1000px\)/);
+  assert.match(html, /\.actions \{\s*position:sticky; bottom:0;/);
+  assert.match(html, /font-size:16px; min-height:48px/);
+});
