@@ -20,6 +20,9 @@ module.exports = async (req, res) => {
     today: core._today_(),
     monthWindow: { min: core._minDate_(), max: core._maxDate_() },
   };
+  if (!secrets.enabled) {
+    report.warnings = ['ERCV_INDEX_SALT is not set: the identity index is not cached in Redis and sessions stay in this instance.'];
+  }
   try {
     const meta = await store.meta();
     report.sheetTitle = meta.title;
@@ -28,9 +31,6 @@ module.exports = async (req, res) => {
     report.reviewTab = review.title;
     report.sheetReadable = true;
     report.ok = true;
-    if (!secrets.enabled) {
-      report.warnings = ['ERCV_INDEX_SALT is not set: the identity index is not cached in Redis and sessions stay in this instance.'];
-    }
   } catch (error) {
     report.error = String((error && error.message) || error).slice(0, 200);
     if (error && error.setup) report.setupRequired = true;
