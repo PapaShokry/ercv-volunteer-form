@@ -87,7 +87,9 @@
     .actions button, .receipt-code { touch-action: manipulation; }
 
     /* ---------- responsive: phone first ---------- */
-    html, body { max-width:100%; overflow-x:hidden; }
+    /* clip, not hidden: overflow-x:hidden on html/body makes the page a scroll
+       container and stops the sticky action bar from sticking. */
+    html, body { max-width:100%; overflow-x:clip; }
 
     @media (max-width: 599px) {
       body { font-size:17px; line-height:1.5; }

@@ -46,7 +46,7 @@ test('nothing parks a control off-canvas and creates a horizontal scroll area', 
   // horizontal scroll area on every device.
   assert.equal(/-10000px/.test(html), false);
   assert.match(html, /\.honeypot\s*{[^}]*clip-path:inset\(50%\)/);
-  assert.match(html, /html, body \{ max-width:100%; overflow-x:hidden; \}/);
+  assert.match(html, /html, body \{ max-width:100%; overflow-x:clip; \}/);
 });
 
 test('phone and laptop layouts are both declared', () => {
