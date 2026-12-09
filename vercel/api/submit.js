@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const core = require('../lib/ercv-core');
 const store = require('../lib/store');
 const redis = require('../lib/redis');
+const secrets = require('../lib/secrets');
 const { respond, readBody, clientIp, accepting } = require('../lib/http');
 
 const RETRY_MESSAGE = 'تعذر تأكيد الإرسال. أعد المحاولة بنفس الطلب دون تغيير البيانات.';
@@ -45,7 +46,7 @@ module.exports = async (req, res) => {
 
   let writing = false;
   try {
-    const attempts = await redis.incr('ercv:rl:submit:' + clientIp(req), 60);
+    const attempts = await redis.incr('ercv:rl:submit:' + secrets.ipKey(clientIp(req)), 60);
     if (attempts > 30) throw core._input_('محاولات كثيرة في وقت قصير. انتظر دقيقة ثم أعد المحاولة.');
     if (a.honeypot) throw core._input_('لم يُقبل الطلب.');
 
@@ -67,17 +68,18 @@ module.exports = async (req, res) => {
       return respond(res, 200, { ok: true, receipt: old.receipt, status: 'pending', message: REPLAY_MESSAGE });
     }
 
-    const session = await redis.getJSON('ercv:session:' + core._text_(a.sessionToken, 100));
+    const session = await secrets.sessionStore()
+      .getJSON(secrets.sessionKey(core._text_(a.sessionToken, 100)));
     if (!session) throw core._input_(SESSION_GONE);
 
     const p = core._payload_(a.payload, session.existing, true);
     const f = core._identityFields_(p);
-    if (JSON.stringify(f) !== JSON.stringify(session.f)) {
+    if (!secrets.sealMatches(session.f, f)) {
       throw core._input_('تغيّرت بيانات الهوية. عُد إلى خطوة الهوية.');
     }
     if (session.identityDetails &&
       (p.identityDetailsVersion !== 1 ||
-        JSON.stringify(core._identityDetails_(p, f)) !== JSON.stringify(session.identityDetails))) {
+        !secrets.sealMatches(session.identityDetails, core._identityDetails_(p, f)))) {
       throw core._input_('تغيّر ملخص الهوية بعد تأكيده. عُد إلى خطوة الهوية وأعد التأكيد.');
     }
 

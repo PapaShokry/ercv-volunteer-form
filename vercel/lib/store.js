@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const core = require('./ercv-core');
 const sheets = require('./sheets');
 const redis = require('./redis');
+const secrets = require('./secrets');
 
 const ERCV = core.ERCV;
 const REVIEW = ERCV.REVIEW_SHEET;
@@ -20,10 +21,12 @@ const TTL = {
 };
 
 const KEY = {
-  meta: 'ercv:meta:v1',
-  index: 'ercv:idx:v1',
+  meta: 'ercv:meta:v2',
+  index: 'ercv:idx:v2',
+  // residence keys are already an HMAC of the identity (see ercv-core), so the
+  // map holds digests, never a national ID.
   residence: 'ercv:residence:v1',
-  headers: (s) => 'ercv:head:v1:' + s,
+  headers: (s) => 'ercv:head:v2:' + s,
 };
 
 function sourceId() { return process.env.ERCV_SOURCE_ID || ERCV.SOURCE_ID; }
@@ -107,10 +110,18 @@ async function assertReady() {
   return review;
 }
 
+/** Key for one identity in the index. HMAC when ERCV_INDEX_SALT is set; a raw
+ * in-process key otherwise, and in that case the index is never cached outside
+ * this instance. */
+function indexKey(normalized) {
+  return secrets.enabled ? secrets.idKey(normalized) : 'raw:' + normalized;
+}
+
 async function identityIndex(force) {
-  if (!force) {
+  const shared = secrets.enabled;
+  if (shared && !force) {
     const cached = await redis.getJSON(KEY.index);
-    if (cached && cached.sheets) return cached.sheets;
+    if (cached && cached.sheets && cached.v === 2) return cached.sheets;
   }
   const pairs = await Promise.all(ERCV.SHEETS.map(async (sheet) => {
     const values = await sheets.getValues(sourceId(), sheets.range(sheet, 'C2:C'), 'UNFORMATTED_VALUE');
@@ -119,13 +130,15 @@ async function identityIndex(force) {
       let key = '';
       try { key = core._match_(values[i] && values[i][0]); } catch (e) { key = ''; }
       if (!key) continue;
-      if (!map[key]) map[key] = [];
-      map[key].push(i + 2);
+      const k = indexKey(key);
+      if (!k) continue;
+      if (!map[k]) map[k] = [];
+      map[k].push(i + 2);
     }
     return [sheet, map];
   }));
-  const data = { at: Date.now(), sheets: Object.fromEntries(pairs) };
-  await redis.setJSON(KEY.index, data, TTL.index);
+  const data = { at: Date.now(), v: 2, sheets: Object.fromEntries(pairs) };
+  if (shared) await redis.setJSON(KEY.index, data, TTL.index);
   return data.sheets;
 }
 
@@ -136,9 +149,10 @@ async function findMatches(identityNumber, opts) {
   const needle = core._match_(identityNumber);
   if (!needle) return [];
   const index = await identityIndex(opts && opts.force);
+  const key = indexKey(needle);
   const hits = [];
   for (const sheet of ERCV.SHEETS) {
-    const rows = (index[sheet] && index[sheet][needle]) || [];
+    const rows = (index[sheet] && index[sheet][key]) || [];
     for (const row of rows) hits.push({ sheet, row: Number(row) });
   }
   if (!hits.length) return [];
@@ -284,6 +298,6 @@ function config() { return core._config_(); }
 
 module.exports = {
   ERCV, REVIEW, sourceId, columnLetter, meta, headerRow, validateSourceHeaders,
-  assertReady, identityIndex, invalidateIndex, findMatches, oldRequest, appendReview,
+  assertReady, identityIndex, indexKey, invalidateIndex, findMatches, oldRequest, appendReview,
   directAttendance, residenceReader, config,
 };

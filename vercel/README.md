@@ -1,6 +1,6 @@
 # ERCV volunteer form - Vercel build
 
-Live at https://ercv-volunteer-form.vercel.app (Vercel project ercv-volunteer-form, root directory vercel, production branch main). Pushes to main deploy.
+Live at https://ercv-volunteer-form-58xi.vercel.app (Vercel project ercv-volunteer-form-58xi, root directory vercel, production branch main). Pushes to main deploy.
 
 The same Arabic RTL volunteer registration form, the same Google Sheet, running on
 Vercel instead of Apps Script. Validations, duplicate/identity checks, the review
@@ -30,6 +30,7 @@ same 30 columns with the same payload hash, so the module accepts its rows.
 
 | Name | Needed | Purpose |
 | --- | --- | --- |
+| ERCV_INDEX_SALT | yes | Long random string, generated in Vercel. Identities are HMAC-SHA256'd with it before they become cache keys and sessions keep a digest instead of the identity. Without it the identity index is not cached in Redis and sessions stay per instance; /api/health shows identityHashing: off. |
 | GOOGLE_SERVICE_ACCOUNT_JSON | yes | Service-account key (raw JSON or base64) for the Sheet |
 | UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN | no | Shared cache (KV_REST_API_URL / KV_REST_API_TOKEN also work) |
 | ERCV_ACCEPTING | no | 0 pauses registration with the Arabic pause message |

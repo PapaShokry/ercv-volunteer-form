@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const core = require('../lib/ercv-core');
 const store = require('../lib/store');
 const redis = require('../lib/redis');
+const secrets = require('../lib/secrets');
 const { respond, readBody, clientIp, accepting } = require('../lib/http');
 
 const NOT_ACCEPTED = 'تعذر فحص الطلب. حاول لاحقًا أو تواصل مع المشرف.';
@@ -14,7 +15,7 @@ module.exports = async (req, res) => {
   }
   const a = readBody(req);
   try {
-    const attempts = await redis.incr('ercv:rl:begin:' + clientIp(req), 60);
+    const attempts = await redis.incr('ercv:rl:begin:' + secrets.ipKey(clientIp(req)), 60);
     if (attempts > 60) throw core._input_('محاولات كثيرة في وقت قصير. انتظر دقيقة ثم أعد المحاولة.');
     if (a.honeypot) throw core._input_('لم يُقبل الطلب.');
 
@@ -35,9 +36,10 @@ module.exports = async (req, res) => {
     const existing = matches.length === 1;
     const profile = existing ? core._publicProfile_(matches[0]) : null;
     const token = crypto.randomUUID();
-    await redis.setJSON('ercv:session:' + token, {
-      f,
-      identityDetails,
+    // Sealed: a digest of the identity fields, never the fields themselves.
+    await secrets.sessionStore().setJSON(secrets.sessionKey(token), {
+      f: secrets.seal(f),
+      identityDetails: secrets.seal(identityDetails),
       existing,
       profileHashVersion: 2,
       profileHash: existing ? core._profileHash_(matches[0]) : null,

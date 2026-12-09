@@ -82,4 +82,19 @@ async function incr(key, ttlSeconds) {
   return current;
 }
 
-module.exports = { enabled, getJSON, setJSON, del, incr };
+// Memory-only handle, for values that must never leave this instance.
+const local = {
+  getJSON: async (key) => memoryGet(key),
+  setJSON: async (key, value, ttlSeconds) => { memorySet(key, value, ttlSeconds); return true; },
+  del: async (key) => { memory.delete(key); return true; },
+  incr: async (key, ttlSeconds) => {
+    const current = Number(memoryGet(key) || 0) + 1;
+    memorySet(key, current, ttlSeconds);
+    return current;
+  },
+};
+
+/** Test aid: every key and value currently held in memory. */
+function _dump() { return Array.from(memory.entries()).map(([k, v]) => [k, v.value]); }
+
+module.exports = { enabled, getJSON, setJSON, del, incr, local, _dump };
