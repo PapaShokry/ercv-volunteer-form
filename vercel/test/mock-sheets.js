@@ -118,13 +118,19 @@ function createMock(options) {
       const spec = parseA1(valuesMatch[1]);
       return json({ range: valuesMatch[1], majorDimension: 'ROWS', values: readRange(spec.sheet, spec) });
     }
-    if (path.endsWith('/values:batchGet') && method === 'POST') {
-      const body = JSON.parse(init.body);
+    if (path.endsWith('/values:batchGet') && method === 'GET') {
+      const ranges = u.searchParams.getAll('ranges');
       return json({
-        valueRanges: body.ranges.map((r) => {
+        valueRanges: ranges.map((r) => {
           const spec = parseA1(r);
           return { range: r, majorDimension: 'ROWS', values: readRange(spec.sheet, spec) };
         }),
+      });
+    }
+    if (path.endsWith('/values:batchGet') && method !== 'GET') {
+      // Google answers a POST here with an HTML 400 page, not JSON.
+      return new Response('<!DOCTYPE html><html><body>Bad Request</body></html>', {
+        status: 400, headers: { 'content-type': 'text/html' },
       });
     }
     const appendMatch = /^\/v4\/spreadsheets\/[^/]+\/values\/(.+):append$/.exec(path);

@@ -110,6 +110,8 @@ async function assertReady() {
   return review;
 }
 
+let indexMemory = { at: 0, sheets: null };
+
 /** Key for one identity in the index. HMAC when ERCV_INDEX_SALT is set; a raw
  * in-process key otherwise, and in that case the index is never cached outside
  * this instance. */
@@ -117,32 +119,47 @@ function indexKey(normalized) {
   return secrets.enabled ? secrets.idKey(normalized) : 'raw:' + normalized;
 }
 
+/* One batchGet for all seven tabs instead of seven reads, and the result is
+ * held in this instance for TTL.index seconds. Sheets allows 60 read requests a
+ * minute per user, and a burst of registrations would spend them all on index
+ * rebuilds otherwise. */
 async function identityIndex(force) {
-  const shared = secrets.enabled;
-  if (shared && !force) {
-    const cached = await redis.getJSON(KEY.index);
-    if (cached && cached.sheets && cached.v === 2) return cached.sheets;
+  if (!force && indexMemory.sheets && Date.now() - indexMemory.at < TTL.index * 1000) {
+    return indexMemory.sheets;
   }
-  const pairs = await Promise.all(ERCV.SHEETS.map(async (sheet) => {
-    const values = await sheets.getValues(sourceId(), sheets.range(sheet, 'C2:C'), 'UNFORMATTED_VALUE');
+  if (secrets.enabled && !force) {
+    const cached = await redis.getJSON(KEY.index);
+    if (cached && cached.sheets && cached.v === 2) {
+      indexMemory = { at: Date.now(), sheets: cached.sheets };
+      return cached.sheets;
+    }
+  }
+  const ranges = ERCV.SHEETS.map((sheet) => sheets.range(sheet, 'C2:C'));
+  const data = await sheets.batchGet(sourceId(), ranges, 'UNFORMATTED_VALUE');
+  const pairs = ERCV.SHEETS.map((sheet, i) => {
+    const values = (data[i] && data[i].values) || [];
     const map = Object.create(null);
-    for (let i = 0; i < values.length; i++) {
+    for (let j = 0; j < values.length; j++) {
       let key = '';
-      try { key = core._match_(values[i] && values[i][0]); } catch (e) { key = ''; }
+      try { key = core._match_(values[j] && values[j][0]); } catch (e) { key = ''; }
       if (!key) continue;
       const k = indexKey(key);
       if (!k) continue;
       if (!map[k]) map[k] = [];
-      map[k].push(i + 2);
+      map[k].push(j + 2);
     }
     return [sheet, map];
-  }));
-  const data = { at: Date.now(), v: 2, sheets: Object.fromEntries(pairs) };
-  if (shared) await redis.setJSON(KEY.index, data, TTL.index);
-  return data.sheets;
+  });
+  const built = Object.fromEntries(pairs);
+  indexMemory = { at: Date.now(), sheets: built };
+  if (secrets.enabled) await redis.setJSON(KEY.index, { at: Date.now(), v: 2, sheets: built }, TTL.index);
+  return built;
 }
 
-async function invalidateIndex() { await redis.del(KEY.index); }
+async function invalidateIndex() {
+  indexMemory = { at: 0, sheets: null };
+  await redis.del(KEY.index);
+}
 
 /** Mirrors _find_: every row whose identity column matches, with its profile. */
 async function findMatches(identityNumber, opts) {
@@ -159,17 +176,12 @@ async function findMatches(identityNumber, opts) {
 
   const involved = [...new Set(hits.map((h) => h.sheet))];
   const rowRanges = hits.map((h) => sheets.range(h.sheet, 'A' + h.row + ':AN' + h.row));
-  const headRanges = involved.map((s) => sheets.range(s, 'A1:AN1'));
-  const data = await sheets.batchGet(sourceId(), rowRanges.concat(headRanges), 'FORMULA');
+  const data = await sheets.batchGet(sourceId(), rowRanges, 'FORMULA');
 
   const heads = Object.create(null);
-  involved.forEach((sheet, i) => {
-    const vr = data[rowRanges.length + i];
-    const head = (vr && vr.values && vr.values[0]) || [];
-    const padded = head.map((v) => (v == null ? '' : String(v)));
-    while (padded.length < COLS) padded.push('');
-    heads[sheet] = padded;
-  });
+  for (const sheet of involved) {
+    try { heads[sheet] = await headerRow(sheet); } catch (e) { heads[sheet] = []; }
+  }
 
   const out = [];
   hits.forEach((hit, i) => {

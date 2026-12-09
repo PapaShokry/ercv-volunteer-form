@@ -60,13 +60,15 @@ async function accessToken() {
 
 async function request(path, init) {
   let lastError = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const attempts = 3;
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const token = await accessToken();
     const headers = Object.assign({ authorization: 'Bearer ' + token }, (init && init.headers) || {});
     const res = await fetch(API + path, Object.assign({}, init, { headers }));
-    if (res.status === 401 && attempt === 0) { tokenCache = { value: '', expiresAt: 0 }; continue; }
-    if ((res.status === 429 || res.status >= 500) && attempt === 0) {
-      await new Promise((r) => setTimeout(r, 400));
+    if (res.status === 401 && attempt < attempts - 1) { tokenCache = { value: '', expiresAt: 0 }; continue; }
+    if ((res.status === 429 || res.status >= 500) && attempt < attempts - 1) {
+      // Sheets allows 60 reads a minute per user; wait it out rather than fail.
+      await new Promise((r) => setTimeout(r, 700 * Math.pow(2, attempt)));
       lastError = 'HTTP ' + res.status;
       continue;
     }
@@ -95,13 +97,15 @@ async function getValues(id, a1, render) {
   return (body && body.values) || [];
 }
 
+/* values:batchGet takes its ranges as repeated query parameters. Posting a
+ * JSON body to it returns Google's HTML 400 page, which is what broke the
+ * duplicate-identity check for every identity that already had a row. */
 async function batchGet(id, ranges, render) {
-  const q = '?valueRenderOption=' + (render || 'UNFORMATTED_VALUE') + '&majorDimension=ROWS';
-  const body = await request('/' + encodeURIComponent(id) + '/values:batchGet' + q, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ ranges }),
-  });
+  const params = new URLSearchParams();
+  params.set('valueRenderOption', render || 'UNFORMATTED_VALUE');
+  params.set('majorDimension', 'ROWS');
+  for (const r of ranges) params.append('ranges', r);
+  const body = await request('/' + encodeURIComponent(id) + '/values:batchGet?' + params.toString());
   return (body && body.valueRanges) || [];
 }
 
