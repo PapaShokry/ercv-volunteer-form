@@ -1,0 +1,289 @@
+'use strict';
+/* Sheet-backed store: the same reads and writes the Apps Script app makes, with
+ * the hot lookups cached in Redis. */
+
+const crypto = require('crypto');
+const core = require('./ercv-core');
+const sheets = require('./sheets');
+const redis = require('./redis');
+
+const ERCV = core.ERCV;
+const REVIEW = ERCV.REVIEW_SHEET;
+const RESIDENCE_SHEET = '_ERCV_RESIDENCE_PROFILE_V1';
+const COLS = 40; // A..AN: serial, profile, 31 attendance days, total
+
+const TTL = {
+  meta: 900,
+  headers: 900,
+  index: Number(process.env.ERCV_INDEX_TTL || 180),
+  residence: 300,
+};
+
+const KEY = {
+  meta: 'ercv:meta:v1',
+  index: 'ercv:idx:v1',
+  residence: 'ercv:residence:v1',
+  headers: (s) => 'ercv:head:v1:' + s,
+};
+
+function sourceId() { return process.env.ERCV_SOURCE_ID || ERCV.SOURCE_ID; }
+
+function columnLetter(n) {
+  let s = '';
+  let v = Number(n);
+  while (v > 0) {
+    const r = (v - 1) % 26;
+    s = String.fromCharCode(65 + r) + s;
+    v = Math.floor((v - 1) / 26);
+  }
+  return s;
+}
+
+function cellPhone(value) {
+  const s = value == null ? '' : String(value);
+  const direct = core._storedPhone_(s) || core._phoneFromLink_(s);
+  if (direct) return direct;
+  const links = s.match(/"https?:[^"]+"/gi) || [];
+  for (const part of links) {
+    const phone = core._phoneFromLink_(part.slice(1, -1));
+    if (phone) return phone;
+  }
+  return '';
+}
+
+async function meta() {
+  const cached = await redis.getJSON(KEY.meta);
+  if (cached && cached.sheets) return cached;
+  const raw = await sheets.getMeta(sourceId());
+  const data = {
+    title: (raw && raw.properties && raw.properties.title) || '',
+    sheets: ((raw && raw.sheets) || []).map((s) => ({
+      sheet_id: s.properties ? s.properties.sheetId : 0,
+      title: s.properties ? s.properties.title : '',
+    })),
+  };
+  await redis.setJSON(KEY.meta, data, TTL.meta);
+  return data;
+}
+
+async function headerRow(sheet) {
+  const key = KEY.headers(sheet);
+  const cached = await redis.getJSON(key);
+  if (Array.isArray(cached)) return cached;
+  const values = await sheets.getValues(sourceId(), sheets.range(sheet, 'A1:AN1'), 'FORMATTED_VALUE');
+  const head = (values[0] || []).map((v) => (v == null ? '' : String(v)));
+  while (head.length < COLS) head.push('');
+  await redis.setJSON(key, head, TTL.headers);
+  return head;
+}
+
+/** Mirrors _headers_: the source tabs must keep their expected shape. */
+function validateSourceHeaders(head) {
+  for (let i = 0; i < 8; i++) {
+    const x = String(head[i] == null ? '' : head[i]).trim();
+    if (x !== ERCV.HEADERS[i] && !(i === 2 && x === 'الرقم القومي / الباسبور')) {
+      throw new Error('تغيّرت عناوين بيانات المصدر.');
+    }
+  }
+  for (let d = 1; d <= 31; d++) {
+    if (core._digits_(head[7 + d], 10) !== String(d)) throw new Error('تغيّرت أعمدة أيام الحضور.');
+  }
+  if (String(head[39] == null ? '' : head[39]).trim() !== 'عدد الايام') {
+    throw new Error('تغيّر عمود إجمالي الأيام.');
+  }
+  return true;
+}
+
+/** Mirrors ercvBootstrap's readiness check: review tab present with its headers. */
+async function assertReady() {
+  const m = await meta();
+  const review = (m.sheets || []).find((s) => s.title === REVIEW);
+  if (!review) throw new Error('REVIEW_NOT_READY');
+  const head = await headerRow(REVIEW);
+  const expected = ERCV.QHEAD;
+  for (let i = 0; i < expected.length; i++) {
+    if (String(head[i] == null ? '' : head[i]).trim() !== expected[i]) throw new Error('REVIEW_HEADERS');
+  }
+  return review;
+}
+
+async function identityIndex(force) {
+  if (!force) {
+    const cached = await redis.getJSON(KEY.index);
+    if (cached && cached.sheets) return cached.sheets;
+  }
+  const pairs = await Promise.all(ERCV.SHEETS.map(async (sheet) => {
+    const values = await sheets.getValues(sourceId(), sheets.range(sheet, 'C2:C'), 'UNFORMATTED_VALUE');
+    const map = Object.create(null);
+    for (let i = 0; i < values.length; i++) {
+      let key = '';
+      try { key = core._match_(values[i] && values[i][0]); } catch (e) { key = ''; }
+      if (!key) continue;
+      if (!map[key]) map[key] = [];
+      map[key].push(i + 2);
+    }
+    return [sheet, map];
+  }));
+  const data = { at: Date.now(), sheets: Object.fromEntries(pairs) };
+  await redis.setJSON(KEY.index, data, TTL.index);
+  return data.sheets;
+}
+
+async function invalidateIndex() { await redis.del(KEY.index); }
+
+/** Mirrors _find_: every row whose identity column matches, with its profile. */
+async function findMatches(identityNumber, opts) {
+  const needle = core._match_(identityNumber);
+  if (!needle) return [];
+  const index = await identityIndex(opts && opts.force);
+  const hits = [];
+  for (const sheet of ERCV.SHEETS) {
+    const rows = (index[sheet] && index[sheet][needle]) || [];
+    for (const row of rows) hits.push({ sheet, row: Number(row) });
+  }
+  if (!hits.length) return [];
+
+  const involved = [...new Set(hits.map((h) => h.sheet))];
+  const rowRanges = hits.map((h) => sheets.range(h.sheet, 'A' + h.row + ':AN' + h.row));
+  const headRanges = involved.map((s) => sheets.range(s, 'A1:AN1'));
+  const data = await sheets.batchGet(sourceId(), rowRanges.concat(headRanges), 'FORMULA');
+
+  const heads = Object.create(null);
+  involved.forEach((sheet, i) => {
+    const vr = data[rowRanges.length + i];
+    const head = (vr && vr.values && vr.values[0]) || [];
+    const padded = head.map((v) => (v == null ? '' : String(v)));
+    while (padded.length < COLS) padded.push('');
+    heads[sheet] = padded;
+  });
+
+  const out = [];
+  hits.forEach((hit, i) => {
+    const vr = data[i];
+    const row = (vr && vr.values && vr.values[0]) || [];
+    if (!row.length) return;
+    if (core._match_(row[2]) !== needle) return;
+    const head = heads[hit.sheet] || [];
+    const width = Math.max(COLS, row.length);
+    const fields = [];
+    for (let j = 0; j < width; j++) {
+      fields.push({ header: String(head[j] == null ? '' : head[j]), value: row[j] == null ? '' : String(row[j]) });
+    }
+    const profile = [];
+    for (let j = 0; j < 8; j++) profile.push(row[j] == null ? '' : row[j]);
+    out.push({
+      sheet: hit.sheet,
+      row: hit.row,
+      fullName: row[1] == null ? '' : String(row[1]),
+      identityNumber: row[2] == null ? '' : String(row[2]),
+      profile,
+      contactPhone: cellPhone(row[3]),
+      whatsappPhone: cellPhone(row[7]),
+      whatsappFormula: row[7] == null ? '' : String(row[7]),
+      fields,
+    });
+  });
+  return out;
+}
+
+/** Mirrors _oldRequest_: idempotency by requestId in column X. */
+async function oldRequest(requestId) {
+  const wanted = String(requestId || '');
+  if (!wanted) return { found: false, row: 0, lastRow: 0 };
+  const values = await sheets.getValues(sourceId(), sheets.range(REVIEW, 'X2:X'), 'FORMATTED_VALUE');
+  let row = 0;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i] && values[i][0];
+    if (v != null && String(v) === wanted) { row = i + 2; break; }
+  }
+  const lastRow = values.length + 1;
+  if (!row) return { found: false, row: 0, lastRow };
+  const cells = (await sheets.getValues(sourceId(), sheets.range(REVIEW, 'A' + row + ':AA' + row), 'FORMULA'))[0] || [];
+  const str = (v) => (v == null ? '' : String(v)).replace(/^'/, '');
+  return {
+    found: true,
+    lastRow,
+    row,
+    receipt: str(cells[0]),
+    hash: str(cells[24]),
+    payload: str(cells[25]),
+    existing: cells[26] === true,
+  };
+}
+
+/** Appends one pending review row exactly as ercvSubmit builds it. */
+async function appendReview(rowValues) {
+  const res = await sheets.append(sourceId(), sheets.range(REVIEW, 'A1'), [rowValues.map(core._literal_)]);
+  const updatedRange = (res && res.updates && res.updates.updatedRange) || '';
+  const match = /![A-Z]+(\d+)/.exec(updatedRange);
+  const row = match ? Number(match[1]) : 0;
+  const receipt = String(rowValues[0]);
+  if (row) {
+    const back = (await sheets.getValues(sourceId(), sheets.range(REVIEW, 'A' + row + ':A' + row), 'FORMATTED_VALUE'))[0] || [];
+    const got = back[0] == null ? '' : String(back[0]).replace(/^'/, '');
+    if (got !== receipt) throw new Error('REVIEW_WRITE_VERIFY');
+  }
+  await invalidateIndex();
+  return { row, receipt };
+}
+
+/** Mirrors _ERCV_AT_directAttendance_: record the day on the matched row only. */
+async function directAttendance(p, matches) {
+  const same = matches.filter((m) => m.sheet === p.specialty);
+  const other = matches.filter((m) => m.sheet !== p.specialty);
+  if (matches.length !== 1 || same.length !== 1 || other.length) {
+    throw new Error('TRANSFER_CONFLICT');
+  }
+  const target = same[0];
+  const dayColumn = 8 + Number(p.date.slice(-2));
+  const letter = columnLetter(dayColumn);
+  const cellRange = sheets.range(target.sheet, letter + target.row);
+  const before = (await sheets.getValues(sourceId(), cellRange, 'FORMULA'))[0] || [];
+  const value = before[0];
+  let outcome;
+  if (value != null && String(value).charAt(0) === '=') throw new Error('TRANSFER_CONFLICT');
+  if (value === 1 || String(value) === '1') {
+    outcome = 'IDEMPOTENT';
+  } else if (value == null || String(value) === '') {
+    await sheets.update(sourceId(), cellRange, [[1]]);
+    outcome = 'WRITTEN';
+  } else {
+    throw new Error('TRANSFER_CONFLICT');
+  }
+  const after = (await sheets.getValues(sourceId(), cellRange, 'FORMULA'))[0] || [];
+  const written = after[0];
+  if (!(written === 1 || String(written) === '1')) throw new Error('ATTENDANCE_VERIFY');
+  const identity = (await sheets.getValues(sourceId(), sheets.range(target.sheet, 'C' + target.row), 'FORMATTED_VALUE'))[0] || [];
+  if (core._match_(identity[0]) !== core._match_(p.identityNumber)) throw new Error('IDENTITY_VERIFY');
+  await invalidateIndex();
+  return { sheet: target.sheet, row: target.row, outcome };
+}
+
+/** Residence prefill: only when ERCV_RESIDENCE_HMAC_SECRET is configured. */
+async function residenceReader(key) {
+  if (!key) return '';
+  let map = await redis.getJSON(KEY.residence);
+  if (!map || !map.values) {
+    const values = await sheets.getValues(sourceId(), sheets.range(RESIDENCE_SHEET, 'A2:B'), 'FORMATTED_VALUE');
+    const valuesMap = Object.create(null);
+    for (const row of values) {
+      const k = row && row[0] != null ? String(row[0]).trim() : '';
+      const v = row && row[1] != null ? String(row[1]).trim() : '';
+      if (k && v) valuesMap[k] = v;
+    }
+    map = { values: valuesMap };
+    await redis.setJSON(KEY.residence, map, TTL.residence);
+  }
+  const found = map.values[key];
+  return ERCV.GOVERNORATES.indexOf(found) >= 0 ? found : '';
+}
+
+core.setResidenceReader(residenceReader);
+
+function config() { return core._config_(); }
+
+module.exports = {
+  ERCV, REVIEW, sourceId, columnLetter, meta, headerRow, validateSourceHeaders,
+  assertReady, identityIndex, invalidateIndex, findMatches, oldRequest, appendReview,
+  directAttendance, residenceReader, config,
+};

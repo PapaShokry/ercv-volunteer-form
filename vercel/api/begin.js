@@ -1,0 +1,60 @@
+'use strict';
+const crypto = require('crypto');
+const core = require('../lib/ercv-core');
+const store = require('../lib/store');
+const redis = require('../lib/redis');
+const { respond, readBody, clientIp, accepting } = require('../lib/http');
+
+const NOT_ACCEPTED = 'تعذر فحص الطلب. حاول لاحقًا أو تواصل مع المشرف.';
+
+module.exports = async (req, res) => {
+  if (req.method !== 'POST') return respond(res, 405, { ok: false, notAccepted: true, message: NOT_ACCEPTED });
+  if (!accepting()) {
+    return respond(res, 200, { ok: false, notAccepted: true, paused: true, message: core.ERCV.PAUSE_MESSAGE });
+  }
+  const a = readBody(req);
+  try {
+    const attempts = await redis.incr('ercv:rl:begin:' + clientIp(req), 60);
+    if (attempts > 60) throw core._input_('محاولات كثيرة في وقت قصير. انتظر دقيقة ثم أعد المحاولة.');
+    if (a.honeypot) throw core._input_('لم يُقبل الطلب.');
+
+    const nonce = core._text_(a.nonce, 100);
+    const nonceKey = 'ercv:nonce:' + nonce;
+    const state = await redis.getJSON(nonceKey);
+    if (!state) throw core._input_('انتهت الجلسة. أعد تحميل النموذج.');
+    if (Number(state.attempts || 0) >= 5) throw core._input_('تجاوزت المحاولات المتاحة. أعد تحميل النموذج.');
+    state.attempts = Number(state.attempts || 0) + 1;
+    await redis.setJSON(nonceKey, state, 1800);
+
+    const f = core._identityFields_(a);
+    const identityDetails = core._identityDetails_(a, f);
+    const matches = await store.findMatches(f.id);
+    if (matches.length > 1) {
+      throw core._input_('يوجد أكثر من سجل مطابق للهوية. تواصل مع المشرف لتحديد السجل الصحيح دون إنشاء نسخة مكررة.');
+    }
+    const existing = matches.length === 1;
+    const profile = existing ? core._publicProfile_(matches[0]) : null;
+    const token = crypto.randomUUID();
+    await redis.setJSON('ercv:session:' + token, {
+      f,
+      identityDetails,
+      existing,
+      profileHashVersion: 2,
+      profileHash: existing ? core._profileHash_(matches[0]) : null,
+    }, 1800);
+    return respond(res, 200, {
+      ok: true,
+      sessionToken: token,
+      existing,
+      profile,
+      identityDetails,
+      message: 'تمت مطابقة البيانات لإعداد الطلب للمراجعة.',
+    });
+  } catch (error) {
+    return respond(res, 200, {
+      ok: false,
+      notAccepted: true,
+      message: error && error.input ? error.message : NOT_ACCEPTED,
+    });
+  }
+};
