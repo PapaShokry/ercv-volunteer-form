@@ -113,10 +113,13 @@ test('sessions hold a digest and the full flow still works', async () => {
   const cfg = await call(bootstrap, {});
   const started = await call(begin, Object.assign({ nonce: cfg.nonce }, identityBody(NEW_ID)));
   assert.equal(started.ok, true, JSON.stringify(started));
-  const session = redis._dump().find(([k]) => k.startsWith('ercv:ses:v2:' + started.sessionToken));
-  assert.ok(session, 'session cached under the v2 key');
-  assert.match(session[1].f.d, /^[0-9a-f]{64}$/);
-  assert.equal(session[1].f.v, undefined);
+  // With the salt set the session is a sealed token, not a cache entry.
+  assert.match(started.sessionToken, /^s1\./);
+  assert.ok(!started.sessionToken.includes(NEW_ID));
+  const opened = require('../lib/state').openSession(started.sessionToken);
+  assert.match(opened.f.d, /^[0-9a-f]{64}$/);
+  assert.equal(opened.f.v, undefined);
+  assert.equal(redis._dump().some(([k]) => k.startsWith('ercv:ses:')), false);
 
   const requestId = '99999999-8888-4777-8666-555555555555';
   const done = await call(submit, {
@@ -135,6 +138,7 @@ test('sessions hold a digest and the full flow still works', async () => {
 test('health reports the hashing mode', async () => {
   const report = await call(health, {});
   assert.equal(report.identityHashing, 'hmac-sha256');
-  assert.equal(report.sessions, 'digest-only');
+  assert.equal(report.sessions, 'sealed-token');
+  assert.equal(report.requestState, 'stateless');
   assert.equal(report.warnings, undefined);
 });

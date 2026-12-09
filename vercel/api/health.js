@@ -4,6 +4,7 @@ const store = require('../lib/store');
 const sheets = require('../lib/sheets');
 const redis = require('../lib/redis');
 const secrets = require('../lib/secrets');
+const state = require('../lib/state');
 const { respond, accepting } = require('../lib/http');
 
 module.exports = async (req, res) => {
@@ -15,7 +16,8 @@ module.exports = async (req, res) => {
     redis: redis.enabled ? 'upstash' : 'memory-fallback',
     identityHashing: secrets.enabled ? 'hmac-sha256' : 'off',
     indexCache: secrets.enabled ? (redis.enabled ? 'shared-redis' : 'per-instance') : 'disabled',
-    sessions: secrets.enabled ? 'digest-only' : 'per-instance-memory',
+    sessions: state.enabled ? 'sealed-token' : 'per-instance-memory',
+    requestState: state.enabled ? 'stateless' : 'per-instance',
     sourceId: store.sourceId(),
     today: core._today_(),
     monthWindow: { min: core._minDate_(), max: core._maxDate_() },

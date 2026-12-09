@@ -55,3 +55,13 @@ Without Redis the app still runs on a per-instance memory cache.
 - A new volunteer row appears in the review queue within seconds; begin may use an
   index up to 3 minutes old, submit always re-reads live.
 - Tests: node --test test/flow.test.js (mocked Sheets, no credentials needed).
+
+## Stateless request state
+
+Vercel runs several instances, so the form keeps nothing that has to survive a
+round trip in one instance's memory. bootstrap returns a signed nonce
+(`v1.<issued-at>.<random>.<hmac>`), and the session token is the state itself,
+sealed with AES-256-GCM (`s1.<iv|tag|ciphertext>`, 30 minute expiry). Both keys
+are derived from `ERCV_STATE_KEY`, or from `ERCV_INDEX_SALT` when that is the
+only secret set. Redis is then a cache for the identity index, not a
+requirement: without it the index is rebuilt per request and nothing breaks.

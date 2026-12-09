@@ -4,6 +4,7 @@ const core = require('../lib/ercv-core');
 const store = require('../lib/store');
 const redis = require('../lib/redis');
 const secrets = require('../lib/secrets');
+const reqState = require('../lib/state');
 const { respond, readBody, clientIp, accepting } = require('../lib/http');
 
 const RETRY_MESSAGE = 'تعذر تأكيد الإرسال. أعد المحاولة بنفس الطلب دون تغيير البيانات.';
@@ -68,8 +69,9 @@ module.exports = async (req, res) => {
       return respond(res, 200, { ok: true, receipt: old.receipt, status: 'pending', message: REPLAY_MESSAGE });
     }
 
-    const session = await secrets.sessionStore()
-      .getJSON(secrets.sessionKey(core._text_(a.sessionToken, 100)));
+    const tokenText = core._text_(a.sessionToken, 2000);
+    const session = reqState.openSession(tokenText) ||
+      await secrets.sessionStore().getJSON(secrets.sessionKey(tokenText));
     if (!session) throw core._input_(SESSION_GONE);
 
     const p = core._payload_(a.payload, session.existing, true);

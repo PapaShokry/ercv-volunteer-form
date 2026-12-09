@@ -97,4 +97,6 @@ const local = {
 /** Test aid: every key and value currently held in memory. */
 function _dump() { return Array.from(memory.entries()).map(([k, v]) => [k, v.value]); }
 
-module.exports = { enabled, getJSON, setJSON, del, incr, local, _dump };
+function _clear() { memory.clear(); }
+
+module.exports = { enabled, getJSON, setJSON, del, incr, local, _dump, _clear };
