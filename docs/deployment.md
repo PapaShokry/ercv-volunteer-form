@@ -80,12 +80,6 @@ Function logs carry one line per health check and a reason code on failure. They
 carry identity numbers, phone numbers or payloads. When debugging a failed request,
 read the response message the volunteer saw, then the log line, in that order.
 
-## 7. Continuous integration
-
-`.github/workflows/ci.yml` runs the test suite on every push and pull request against
-Node 22. No credentials are needed: the suite replaces the Sheets API with an
-in-memory mock.
-
 ## Troubleshooting
 
 | Symptom | Likely cause |

@@ -1,6 +1,5 @@
 # ERCV Volunteer Registration
 
-[![CI](https://github.com/PapaShokry/ercv-volunteer-form/actions/workflows/ci.yml/badge.svg)](https://github.com/PapaShokry/ercv-volunteer-form/actions/workflows/ci.yml)
 [![Live](https://img.shields.io/badge/live-ercv--volunteer--form-000000?logo=vercel&logoColor=white)](https://ercv-volunteer-form-58xi.vercel.app)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node 22](https://img.shields.io/badge/node-22.x-339933?logo=node.js&logoColor=white)](vercel/package.json)
@@ -159,8 +158,8 @@ else:
 No volunteer data in the repository, in logs, or in public responses. Identities are
 hashed before they reach the cache, sessions carry digests, the form is rate limited
 per address, and the public surface publishes no sheet identity. Details, including
-the current sharing posture that still needs a change, are in
-[docs/security.md](docs/security.md).
+the sharing posture the sheet must have, are in [docs/security.md](docs/security.md).
+Report a vulnerability privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## Repository layout
 
