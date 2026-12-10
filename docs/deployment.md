@@ -36,6 +36,7 @@ rows. It does not need Drive access.
 | `ERCV_INDEX_TTL` | no | Default 180 seconds |
 | `ERCV_RESIDENCE_HMAC_SECRET` | no | Enables the residence prefill |
 | `ERCV_AUDIT` | no | `0` turns off the audit tab, logs stay on |
+| `ERCV_AUTO_APPLY` | no | `1` or `0` overrides `CORRECTION.AUTO_APPLY` for the deployment. Left unset, the config value wins, and it ships `false` |
 
 Environment changes only take effect on a new deployment: redeploy after editing them.
 

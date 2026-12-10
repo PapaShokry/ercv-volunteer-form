@@ -129,6 +129,11 @@ Three successful outcomes:
 | Queued for review | `{ "ok": true, "receipt": "ERCV-XXXXXXXXXXXXXXXX", "status": "pending", "message": "..." }` |
 | Replay of an accepted request | the original receipt, `status: "pending"`, with the "already received" message |
 
+A correction that only touches allow-listed fields comes back in the `recorded` shape
+too, once the correction policy is switched on; every other correction, and every
+correction while the policy is off (the shipped state), queues. See
+[the correction policy](architecture.md#correction-policy).
+
 The receipt is the volunteer's reference number and appears in the review queue.
 A replay is matched on `requestId` plus the payload hash: the same id with different
 data is refused and nothing is overwritten.
@@ -208,6 +213,7 @@ the function log, in the audit tab and in the diagnostics endpoint, so a report 
 | `SETUP_REQUIRED` | Configuration is missing on the deployment | The service is unavailable |
 | `UPSTREAM_BUSY` | Google rate-limited or was unavailable | Retry |
 | `UPSTREAM_ERROR` | Any other Google API failure | Retry, and if it repeats, a supervisor checks the logs |
+| `AUTO_APPLY_BLOCKED` | A correction changed a field that is not on the auto-apply allow-list, so it was queued | The pending message |
 | `INTERNAL` | Anything unclassified | Retry |
 
 `WRITE_REFUSED` is the one that matters most: retrying cannot fix it, so the form
@@ -225,11 +231,11 @@ Rows are only ever appended, never rewritten.
 | A | Timestamp, ISO 8601 UTC |
 | B | requestId, the same id as the review row's idempotency column, or a per-request id for `begin` |
 | C | Action: `begin`, `submit`, `attendance_write`, `review_append`, `correction`, `error` |
-| D | Outcome: `new`, `matched`, `pending`, `recorded`, `replay`, `refused`, `failed` |
+| D | Outcome: `new`, `matched`, `pending`, `recorded`, `auto_applied`, `replay`, `refused`, `failed` |
 | E | Reason code from the table above |
 | F | Google's HTTP status, when the failure came from Google |
 | G | A keyed digest of the identity, 12 hex characters. Never the identity |
-| H | A short non-identifying detail: a receipt, a row reference, or the failing step and Google's message |
+| H | A short non-identifying detail: a receipt, a row reference, the failing step and Google's message, or for an auto-applied correction the changed field names with a short digest of each before and after value |
 
 The audit append is best effort: if the tab cannot be created or the append fails,
 the request still completes and the failure is logged with `stage: "audit"`. An audit

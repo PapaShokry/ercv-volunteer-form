@@ -300,6 +300,69 @@ async function directAttendance(p, matches) {
   return { sheet: target.sheet, row: target.row, outcome };
 }
 
+/** Mirrors _ERCV_AT_applyCorrection_ for the allow-listed fields only.
+ *
+ * Writes just the columns the diff names, refuses a formula in any of them, and
+ * reads everything back before reporting success. Phones and the residence
+ * governorate are never written here: the transfer never writes them, so they
+ * stay in the review queue. */
+async function applyCorrection(p, matches, diff) {
+  const same = matches.filter((m) => m.sheet === p.specialty);
+  const other = matches.filter((m) => m.sheet !== p.specialty);
+  if (matches.length !== 1 || same.length !== 1 || other.length) {
+    throw new Error('TRANSFER_CONFLICT');
+  }
+  const target = same[0];
+  const COLUMN = { fullName: 2, membershipNumber: 5, issuingCenter: 6, currentGovernorate: 7 };
+  const intended = {
+    fullName: p.fullName,
+    membershipNumber: p.hasMembership === true ? p.membershipNumber : '',
+    issuingCenter: p.hasMembership === true ? p.issuingCenter : '',
+    currentGovernorate: p.currentGovernorate,
+  };
+  const headRange = sheets.range(target.sheet, 'A' + target.row + ':H' + target.row);
+  const head = (await sheets.getValues(sourceId(), headRange, 'FORMULA'))[0] || [];
+  if (core._match_(head[2]) !== core._match_(p.identityNumber)) throw new Error('IDENTITY_VERIFY');
+
+  const written = [];
+  for (const field of Object.keys(COLUMN)) {
+    if (!diff || !diff[field]) continue;
+    const cell = head[COLUMN[field] - 1];
+    if (cell != null && String(cell).charAt(0) === '=') throw new Error('TRANSFER_CONFLICT');
+    const a1 = sheets.range(target.sheet, columnLetter(COLUMN[field]) + target.row);
+    await sheets.update(sourceId(), a1, [[core._literal_(intended[field])]]);
+    written.push(field);
+  }
+
+  const dayColumn = 8 + Number(p.date.slice(-2));
+  const cellRange = sheets.range(target.sheet, columnLetter(dayColumn) + target.row);
+  const before = (await sheets.getValues(sourceId(), cellRange, 'FORMULA'))[0] || [];
+  const value = before[0];
+  if (value != null && String(value).charAt(0) === '=') throw new Error('TRANSFER_CONFLICT');
+  let attendance;
+  if (value === 1 || String(value) === '1') {
+    attendance = 'IDEMPOTENT';
+  } else if (value == null || String(value) === '') {
+    await sheets.update(sourceId(), cellRange, [[1]]);
+    attendance = 'WRITTEN';
+  } else {
+    throw new Error('TRANSFER_CONFLICT');
+  }
+
+  const after = (await sheets.getValues(sourceId(), headRange, 'FORMULA'))[0] || [];
+  if (core._match_(after[2]) !== core._match_(p.identityNumber)) throw new Error('IDENTITY_VERIFY');
+  for (const field of written) {
+    const got = after[COLUMN[field] - 1] == null ? '' : String(after[COLUMN[field] - 1]).replace(/^'/, '').trim();
+    if (got !== String(intended[field] == null ? '' : intended[field]).trim()) {
+      throw new Error('CORRECTION_VERIFY');
+    }
+  }
+  const dayAfter = (await sheets.getValues(sourceId(), cellRange, 'FORMULA'))[0] || [];
+  if (!(dayAfter[0] === 1 || String(dayAfter[0]) === '1')) throw new Error('ATTENDANCE_VERIFY');
+  await invalidateIndex();
+  return { sheet: target.sheet, row: target.row, fields: written, attendance };
+}
+
 /** Residence prefill: only when ERCV_RESIDENCE_HMAC_SECRET is configured. */
 async function residenceReader(key) {
   if (!key) return '';
@@ -326,5 +389,5 @@ function config() { return core._config_(); }
 module.exports = {
   ERCV, REVIEW, sourceId, columnLetter, meta, headerRow, validateSourceHeaders,
   assertReady, identityIndex, indexKey, invalidateMeta, invalidateIndex, findMatches, oldRequest, appendReview,
-  directAttendance, residenceReader, config,
+  directAttendance, applyCorrection, residenceReader, config,
 };

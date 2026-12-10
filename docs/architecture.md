@@ -150,6 +150,53 @@ range that excludes the service account.
 
 `ERCV_AUDIT=0` turns the audit tab off and leaves the function logs on.
 
+## Correction policy
+
+A correction (the volunteer edits their saved data) can apply itself instead of
+waiting for a supervisor. The rule is one allow-list, evaluated in one place, and it
+ships switched off.
+
+`CORRECTION` in `lib/ercv-config.json`:
+
+| Key | Meaning |
+| --- | --- |
+| `AUTO_APPLY` | `false` in the shipped config. While false every correction queues, exactly as before |
+| `FIELDS` | Fields a correction may write by itself |
+| `REVIEW_FIELDS` | Fields that always go to the queue |
+
+Shipped lists: `FIELDS` holds `hasMembership`, `membershipNumber`, `issuingCenter` and
+`currentGovernorate`; `REVIEW_FIELDS` holds `fullName`, `contactPhone`, `whatsapp`,
+`specialty` and `residenceGovernorate`. A field on neither list blocks the correction,
+so a field added later fails closed instead of auto-applying by accident.
+
+Where it happens: `api/submit.js` computes a field-level diff between the submitted
+payload and the stored row (`core._correctionDiff_`), asks
+`core._correctionDecision_` for a verdict, and either calls
+`store.applyCorrection` or falls through to the review append. There is one decision
+point and no scattered conditions.
+
+What an auto-applied correction writes, mirroring `_ERCV_AT_applyCorrection_`:
+
+- only the columns the diff names, as text, and only when the cell holds no formula
+  (a formula sends the correction to the queue instead);
+- the attendance cell for the submitted day, exactly as plain attendance does;
+- nothing at all when the submitted profile already equals the stored one; that case
+  records the day and does not create a queue item.
+
+Every write is read back and verified before success is reported. A conflict (a
+formula cell, an attendance cell already holding another value, an ambiguous match)
+falls back to the review queue rather than failing the request, because a supervisor
+can settle it and the volunteer cannot.
+
+Identity fields are outside this entirely: a change to the national ID, passport,
+phone identity details, birth date, sex or birth governorate is refused earlier by
+the sealed session check, so it never reaches the diff.
+
+While `AUTO_APPLY` is false the hypothetical verdict still goes to the function log as
+`policy: "auto=off fields=... would=apply|review|nothing"`, so the policy can be
+watched against real traffic before it is switched on. `ERCV_AUTO_APPLY=1` or `0`
+overrides the config value for a deployment without a code change.
+
 ## Parity with the Apps Script app
 
 The validation functions were extracted from the deployed `Code.gs` rather than

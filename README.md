@@ -31,7 +31,9 @@ without changes.
 
 A first-time volunteer's request is queued as `PENDING` for a supervisor. A known
 volunteer whose stored details are unchanged has the attendance day written straight
-onto their row. Anything else becomes a correction request for review.
+onto their row. Anything else becomes a correction request for review. The correction
+policy that lets a small allow-listed correction apply itself ships switched off; see
+[docs/architecture.md](docs/architecture.md#correction-policy).
 
 ## How it works
 
@@ -88,7 +90,7 @@ the identity, cached for three minutes.
 | --- | --- |
 | 0 | A new `PENDING` row in the review queue |
 | 1, details unchanged | The attendance day is written on that row directly |
-| 1, details changed or a correction asked for | A `PENDING` row carrying the correction for a supervisor |
+| 1, details changed or a correction asked for | A `PENDING` row carrying the correction for a supervisor. A correction that only touches allow-listed fields applies itself instead, once the correction policy is switched on (it ships off) |
 | 2 or more | The request is refused and the volunteer is asked to contact a supervisor |
 
 `submit` re-reads the identity live rather than trusting the cache, and refuses if the
@@ -141,6 +143,7 @@ Names only, no values, ever. Set them in Vercel, never in the repository.
 | `ERCV_INDEX_TTL` | no | Seconds the identity index stays cached (default 180) |
 | `ERCV_RESIDENCE_HMAC_SECRET` | no | Enables the residence-governorate prefill |
 | `ERCV_AUDIT` | no | `0` turns off the audit tab and leaves the function logs on |
+| `ERCV_AUTO_APPLY` | no | `1` or `0` overrides the correction policy's `AUTO_APPLY`. Ships off, so every correction queues for a supervisor |
 
 Without `ERCV_INDEX_SALT` the app still runs, but the index is never written to the
 shared cache and sessions stay per instance; `/api/health` reports the mode.

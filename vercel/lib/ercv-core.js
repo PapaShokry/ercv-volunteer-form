@@ -373,6 +373,68 @@ function _sameProfileRequest_(p, saved) {
     return p[k] === saved[k];
   });
 }
+/* Correction policy: one allow-list, evaluated in one place.
+ *
+ * A correction may apply itself only when every field it changes is on the
+ * allow-list. Anything on the review list queues, and so does anything on
+ * neither list, so a field added later fails closed instead of auto-applying by
+ * accident. Identity fields never reach this: a change to them is refused
+ * earlier by the sealed session check. */
+function _correctionRules_() {
+  var cfg = ERCV.CORRECTION || {};
+  var env = String(typeof process !== "undefined" && process.env ? process.env.ERCV_AUTO_APPLY || "" : "").trim();
+  var on = env === "1" ? true : env === "0" ? false : cfg.AUTO_APPLY === true;
+  return {
+    AUTO_APPLY: on,
+    FIELDS: (cfg.FIELDS || []).slice(),
+    REVIEW_FIELDS: (cfg.REVIEW_FIELDS || []).slice(),
+  };
+}
+
+/* Field-level diff between what the volunteer just sent and what the record
+ * holds. Values are normalized the way the transfer normalizes them: trimmed
+ * text, membership fields emptied when there is no membership. */
+function _correctionDiff_(p, saved) {
+  var s = saved || {},
+    diff = {};
+  function note(name, before, after) {
+    var b = _safe_(before, 200).trim(),
+      a = _safe_(after, 200).trim();
+    if (b !== a) diff[name] = { before: b, after: a };
+  }
+  var member = p.hasMembership === true;
+  note("fullName", s.fullName, p.fullName);
+  note("contactPhone", s.contactPhone, p.contactPhone || "");
+  note("hasMembership", s.hasMembership === true ? "1" : "0", member ? "1" : "0");
+  note("membershipNumber", s.membershipNumber, member ? p.membershipNumber : "");
+  note("issuingCenter", s.issuingCenter, member ? p.issuingCenter : "");
+  note("currentGovernorate", s.currentGovernorate, p.currentGovernorate);
+  /* Residence lives in its own sheet. An empty stored value means there is
+   * nothing to disagree with; a known stored value that differs is a change. */
+  if (s.residenceGovernorate) note("residenceGovernorate", s.residenceGovernorate, p.residenceGovernorate);
+  note("whatsapp", s.whatsapp, p.whatsapp);
+  note("specialty", s.specialty, p.specialty);
+  return diff;
+}
+
+/* The decision, pure: apply, or queue and say which field blocked it. */
+function _correctionDecision_(diff, rules) {
+  var fields = Object.keys(diff || {}),
+    cfg = rules || {},
+    allow = cfg.FIELDS || [],
+    review = cfg.REVIEW_FIELDS || [];
+  if (cfg.AUTO_APPLY !== true) {
+    return { apply: false, disabled: true, fields: fields, blocked: [] };
+  }
+  var blocked = fields.filter(function (f) {
+    return review.indexOf(f) >= 0 || allow.indexOf(f) < 0;
+  });
+  if (blocked.length) return { apply: false, disabled: false, fields: fields, blocked: blocked };
+  /* Nothing changed: the submitted profile is the stored one, so the request is
+   * just today's attendance and there is nothing for a supervisor to approve. */
+  return { apply: true, disabled: false, fields: fields, blocked: [] };
+}
+
 function _correctionSummary_(p) {
   return [
     "التصحيح المقترح للسجل الحالي — لا يُطبق قبل موافقة المشرف",
@@ -433,4 +495,5 @@ module.exports = {
   _identityDetailsSummary_, _payload_, _hash_, _literal_, _literalRow_, _storedPhone_,
   _phoneFromLink_, _publicProfile_, _profileHash_, _legacyProfileHashMatches_,
   _sameProfileRequest_, _correctionSummary_, _readableMatches_, _config_,
+  _correctionRules_, _correctionDiff_, _correctionDecision_,
 };

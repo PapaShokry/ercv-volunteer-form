@@ -25,6 +25,19 @@ function stamp() {
   return core.Utilities.formatDate(new Date(), core.ERCV.TZ, 'yyyy-MM-dd HH:mm:ss');
 }
 
+/** Audit detail for an auto-applied correction: the fields that changed and a
+ * short keyed digest of each before/after value, never the values themselves. */
+function autoDetail(diff, direct) {
+  let out = 'row=' + direct.row + ' attendance=' + direct.attendance;
+  for (const field of direct.fields) {
+    const d = diff[field] || {};
+    const pair = log.ref(d.before).slice(0, 6) + '>' + log.ref(d.after).slice(0, 6);
+    out += ' ' + field + '=' + pair;
+    if (out.length > 170) break;
+  }
+  return out.slice(0, 200);
+}
+
 function sameRequest(payload, old) {
   return core._hash_(payload) === old.hash && JSON.stringify(payload) === old.payload;
 }
@@ -59,6 +72,7 @@ module.exports = async (req, res) => {
       stage: 'submit', req: requestRef, step: (meta && meta.step) || step,
       outcome, reason, gstatus, ms: log.msSince(t0), ref: identityRef,
       gmsg: (meta && meta.gmsg) || undefined,
+      policy: (meta && meta.policy) || undefined,
       detail: detail || undefined,
     });
     if (!meta || meta.audit !== false) {
@@ -162,21 +176,55 @@ module.exports = async (req, res) => {
       }
     }
 
-    if (session.existing && !p.requestCorrection) {
-      step = 'attendance_write';
-      const direct = await store.directAttendance(p, matches);
-      return finish(200, {
-        ok: true,
-        status: 'recorded',
-        existing: true,
-        sheet: direct.sheet,
-        row: direct.row,
-        attendance: p.date,
-        message: RECORDED_MESSAGE,
-      }, {
-        step: 'attendance_write', outcome: 'recorded', reason: 'OK', action: 'attendance_write',
-        detail: 'row=' + direct.row,
-      });
+    /* The one place a correction decides between applying and queueing. While
+     * CORRECTION.AUTO_APPLY is false the verdict is always "queue", exactly as
+     * before; the hypothetical verdict goes to the logs only, so the policy can
+     * be watched on real traffic before it is switched on. */
+    const diff = session.existing ? core._correctionDiff_(p, core._publicProfile_(matches[0])) : {};
+    const rules = core._correctionRules_();
+    const decision = core._correctionDecision_(diff, rules);
+    const would = rules.AUTO_APPLY ? decision : core._correctionDecision_(diff, Object.assign({}, rules, { AUTO_APPLY: true }));
+    const policy = 'auto=' + (rules.AUTO_APPLY ? 'on' : 'off') +
+      ' fields=' + (decision.fields.join(',') || 'none') +
+      ' would=' + (would.blocked.length ? 'review' : (would.fields.length ? 'apply' : 'nothing')) +
+      (would.blocked.length ? ' blocked=' + would.blocked.join(',') : '');
+    let conflict = false;
+
+    if (session.existing && (!p.requestCorrection || decision.apply)) {
+      let direct = null;
+      if (p.requestCorrection) {
+        step = 'correction_apply';
+        try {
+          direct = await store.applyCorrection(p, matches, diff);
+        } catch (error) {
+          /* A formula, a value already in the attendance cell, or an ambiguous
+           * match: the correction goes to the queue instead of failing, because
+           * a supervisor can settle it and the volunteer cannot. */
+          if (!/TRANSFER_CONFLICT/.test(String((error && error.message) || error))) throw error;
+          conflict = true;
+        }
+      } else {
+        step = 'attendance_write';
+        direct = await store.directAttendance(p, matches);
+      }
+      if (direct) {
+        return finish(200, {
+          ok: true,
+          status: 'recorded',
+          existing: true,
+          sheet: direct.sheet,
+          row: direct.row,
+          attendance: p.date,
+          message: RECORDED_MESSAGE,
+        }, {
+          step,
+          outcome: p.requestCorrection && decision.fields.length ? 'auto_applied' : 'recorded',
+          reason: 'OK',
+          action: p.requestCorrection ? 'correction' : 'attendance_write',
+          policy,
+          detail: p.requestCorrection ? autoDetail(diff, direct) : 'row=' + direct.row,
+        });
+      }
     }
 
     let snapshot = JSON.stringify(matches);
@@ -210,9 +258,14 @@ module.exports = async (req, res) => {
       status: 'pending',
       message: PENDING_MESSAGE,
     }, {
-      step: 'review_append', outcome: 'pending', reason: 'OK',
+      step: 'review_append', outcome: 'pending',
+      reason: !decision.disabled && decision.blocked.length ? 'AUTO_APPLY_BLOCKED'
+        : (conflict ? 'CONFLICT' : 'OK'),
       action: p.requestCorrection ? 'correction' : 'review_append',
-      detail: 'receipt=' + (saved.receipt || receipt),
+      policy,
+      detail: (conflict ? 'auto_apply_conflict ' : '') +
+        (!decision.disabled && decision.blocked.length ? 'blocked=' + decision.blocked.join(',') + ' ' : '') +
+        'receipt=' + (saved.receipt || receipt),
     });
   } catch (error) {
     /* The failing step and Google's own words go to the logs and the audit tab,

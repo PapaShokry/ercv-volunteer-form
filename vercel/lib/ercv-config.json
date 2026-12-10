@@ -12,6 +12,22 @@
     "مرجع الهوية",
     "تفصيل"
   ],
+  "CORRECTION": {
+    "AUTO_APPLY": false,
+    "FIELDS": [
+      "hasMembership",
+      "membershipNumber",
+      "issuingCenter",
+      "currentGovernorate"
+    ],
+    "REVIEW_FIELDS": [
+      "fullName",
+      "contactPhone",
+      "whatsapp",
+      "specialty",
+      "residenceGovernorate"
+    ]
+  },
   "TZ": "Africa/Cairo",
   "MARKER": 1,
   "ACCEPTING": true,
