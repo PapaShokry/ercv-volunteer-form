@@ -96,3 +96,4 @@ test('submit with unreachable data stays generic', async () => {
   assert.equal(body.ok, false);
   assertClean('submit', text);
 });
+

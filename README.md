@@ -140,6 +140,7 @@ Names only, no values, ever. Set them in Vercel, never in the repository.
 | `ERCV_STATE_KEY` | no | Key for nonces and session tokens. Falls back to `ERCV_INDEX_SALT` |
 | `ERCV_INDEX_TTL` | no | Seconds the identity index stays cached (default 180) |
 | `ERCV_RESIDENCE_HMAC_SECRET` | no | Enables the residence-governorate prefill |
+| `ERCV_AUDIT` | no | `0` turns off the audit tab and leaves the function logs on |
 
 Without `ERCV_INDEX_SALT` the app still runs, but the index is never written to the
 shared cache and sessions stay per instance; `/api/health` reports the mode.
@@ -153,6 +154,19 @@ else:
 ```json
 { "ok": true, "status": "operational", "data": "reachable" }
 ```
+
+## Logging and audit
+
+Every request writes one structured JSON line to the function logs: stage, step,
+outcome, a reason code, Google's status when there is one, elapsed time, and a
+12-character digest of the identity. No identity, phone, name or payload, ever.
+
+Every `begin` and every `submit` outcome is also appended to the tab `سجل_التطبيق`
+in the spreadsheet, append-only, so the people running the form can read what
+happened without shell access. A refused write is `WRITE_REFUSED` with Google's
+status, and it gets its own Arabic message instead of "try again". Details in
+[docs/api.md](docs/api.md#reason-codes) and
+[docs/architecture.md](docs/architecture.md#logging-and-audit).
 
 ## Security
 

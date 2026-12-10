@@ -14,7 +14,8 @@ nothing at all.
 | Function memory | The current request. Tokens are sealed, not stored |
 | Redis | HMAC of an identity, digests of client addresses, header rows, sheet metadata. Never a raw identity, name or phone |
 | Spreadsheet | The records themselves, under the organisation's own access control |
-| Logs | Health lines and reason codes. No identities, phones or payloads |
+| Logs | One JSON line per request: stage, step, outcome, reason code, Google's status, elapsed time, a 12-character identity digest. No identities, phones, names or payloads |
+| Audit tab | The same fields, appended to `سجل_التطبيق` in the spreadsheet: append-only, no volunteer data beyond an identity digest |
 
 ## Identities never become cache keys
 

@@ -64,6 +64,8 @@ flowchart TB
 | `lib/redis.js` | Upstash REST cache with a per-instance memory fallback |
 | `lib/secrets.js` | HMAC identity keys, digests, IP keys, session store selection |
 | `lib/state.js` | Signed nonces, AES-256-GCM session tokens |
+| `lib/log.js` | Structured JSON log lines and the shared reason codes |
+| `lib/audit.js` | Append-only audit tab, with graceful degradation |
 | `lib/ercv-config.json` | Field lists, headers, messages, timezone. No ids, no secrets |
 
 ## Data in the sheet
@@ -106,6 +108,47 @@ national ID never reaches Redis.
 - Direct attendance writes only fill an empty day cell. An existing `1` is treated as
   already recorded, and any other value is a conflict for a supervisor.
 - Every write is read back before it is reported as done.
+
+## Logging and audit
+
+Two layers, because they answer different questions.
+
+**Function logs** answer "what happened to this request". Every request on
+`bootstrap`, `begin`, `submit` and `health` writes one JSON line to stdout, which is
+what Vercel keeps:
+
+```json
+{"ts":"2026-12-10T11:13:22.676Z","app":"ercv","stage":"submit","req":"2222...","step":"review_append",
+ "outcome":"pending","reason":"OK","gstatus":"","ms":412,"ref":"c0d18692c2f1","detail":"receipt=ERCV-..."}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `stage` | `bootstrap`, `begin`, `submit`, `health` or `audit` |
+| `req` | The client's request id for `submit`, so it matches the review row; a per-request id otherwise |
+| `step` | The last step reached: `rate_limit`, `nonce`, `identity`, `match`, `session`, `payload`, `attendance_write`, `review_append`, `readiness`, `idempotency`, `config` |
+| `outcome` | `ok`, `new`, `matched`, `pending`, `recorded`, `replay`, `refused`, `failed`, `paused` |
+| `reason` | A reason code from the shared list in [api.md](api.md#reason-codes) |
+| `gstatus` | Google's HTTP status when the failure came from Google |
+| `gmsg` | Google's own message, on failures only |
+| `ms` | Elapsed milliseconds for the request |
+| `ref` | A 12-character keyed digest of the identity, never the identity |
+| `detail` | A short non-identifying note: a receipt, a row reference, the failing step |
+
+The rule is absolute: no national ID, no phone number, no name, no payload, ever. The
+identity appears only as `ref`, which is an HMAC keyed with `ERCV_INDEX_SALT`.
+
+**The audit tab** answers "what has this deployment been doing". Every `begin` and
+every `submit` outcome is appended to `سجل_التطبيق` with the timestamp, the request
+id, the action, the outcome, the reason code, Google's status, the identity digest and
+a short detail. Columns and values are in [api.md](api.md#audit-trail).
+
+It is append-only and best effort. If the tab cannot be created or the append fails,
+the request still completes and the failure is logged with `stage: "audit"`. The tab
+is created on first use with its header row, and it must not be inside a protected
+range that excludes the service account.
+
+`ERCV_AUDIT=0` turns the audit tab off and leaves the function logs on.
 
 ## Parity with the Apps Script app
 

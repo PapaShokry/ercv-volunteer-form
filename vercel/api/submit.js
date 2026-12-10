@@ -5,6 +5,8 @@ const store = require('../lib/store');
 const redis = require('../lib/redis');
 const secrets = require('../lib/secrets');
 const reqState = require('../lib/state');
+const log = require('../lib/log');
+const audit = require('../lib/audit');
 const { respond, readBody, clientIp, accepting } = require('../lib/http');
 
 const RETRY_MESSAGE = 'تعذر تأكيد الإرسال. أعد المحاولة بنفس الطلب دون تغيير البيانات.';
@@ -14,6 +16,10 @@ const SETUP_MESSAGE = 'الخدمة غير مهيأة على الخادم. تو�
 const REPLAY_MESSAGE = 'سبق استلام هذا الطلب للمراجعة؛ لم يُنشأ طلب مكرر.';
 const PENDING_MESSAGE = 'تم حفظ الطلب معلقًا للمراجعة. لا يُسجّل الحضور ولا يُطبّق التصحيح على السجل إلا بعد موافقة المشرف.';
 const RECORDED_MESSAGE = 'تم تسجيل حضورك في التاريخ المحدد.';
+/* Google refused the write itself: a protected range, or no edit permission. No
+ * amount of retrying fixes that, so the volunteer is told plainly and the
+ * supervisor is named, instead of being asked to try again. */
+const WRITE_REFUSED_MESSAGE = 'تعذر حفظ الطلب في سجل المراجعة؛ لم يُحفظ أي شيء. تواصل مع المشرف لمراجعة صلاحيات الملف.';
 
 function stamp() {
   return core.Utilities.formatDate(new Date(), core.ERCV.TZ, 'yyyy-MM-dd HH:mm:ss');
@@ -37,82 +43,129 @@ async function pausedReplay(a) {
 }
 
 module.exports = async (req, res) => {
-  if (req.method !== 'POST') return respond(res, 405, { ok: false, message: RETRY_MESSAGE });
+  const t0 = log.started();
+  let requestRef = log.requestId();
+  let identityRef = '';
+  let step = 'start';
+
+  /* One exit for every outcome: a log line, an audit row, then the response.
+   * The audit append cannot fail the request (see lib/audit.js). */
+  const finish = async (status, body, meta) => {
+    const outcome = (meta && meta.outcome) || (body && body.ok ? 'ok' : 'refused');
+    const reason = (meta && meta.reason) || 'OK';
+    const gstatus = (meta && meta.gstatus) || '';
+    const detail = (meta && meta.detail) || '';
+    log.log({
+      stage: 'submit', req: requestRef, step: (meta && meta.step) || step,
+      outcome, reason, gstatus, ms: log.msSince(t0), ref: identityRef,
+      gmsg: (meta && meta.gmsg) || undefined,
+      detail: detail || undefined,
+    });
+    if (!meta || meta.audit !== false) {
+      await audit.append({
+        req: requestRef,
+        action: (meta && meta.action) || 'submit',
+        outcome, reason, gstatus, ref: identityRef, detail,
+      });
+    }
+    return respond(res, status, body);
+  };
+
+  if (req.method !== 'POST') {
+    return finish(405, { ok: false, message: RETRY_MESSAGE }, { step: 'method', outcome: 'refused', reason: 'INPUT_INVALID', audit: false });
+  }
   const a = readBody(req);
 
   if (!accepting()) {
     const replay = await pausedReplay(a);
-    return respond(res, 200, replay || { ok: false, notAccepted: true, paused: true, message: core.ERCV.PAUSE_MESSAGE });
+    if (replay && replay.ok) return finish(200, replay, { step: 'paused', outcome: 'replay', reason: 'REPLAY', action: 'submit', detail: replay.receipt });
+    return finish(200, replay || { ok: false, notAccepted: true, paused: true, message: core.ERCV.PAUSE_MESSAGE },
+      { step: 'paused', outcome: 'refused', reason: 'INPUT_INVALID', audit: false });
   }
 
   let writing = false;
   try {
+    step = 'rate_limit';
     const attempts = await redis.incr('ercv:rl:submit:' + secrets.ipKey(clientIp(req)), 60);
-    if (attempts > 30) throw core._input_('محاولات كثيرة في وقت قصير. انتظر دقيقة ثم أعد المحاولة.');
-    if (a.honeypot) throw core._input_('لم يُقبل الطلب.');
+    if (attempts > 30) {
+      throw Object.assign(core._input_('محاولات كثيرة في وقت قصير. انتظر دقيقة ثم أعد المحاولة.'), { reason: 'RATE_LIMITED' });
+    }
+    if (a.honeypot) throw Object.assign(core._input_('لم يُقبل الطلب.'), { reason: 'INPUT_INVALID' });
 
+    step = 'request_id';
     const id = core._text_(a.requestId, 80);
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
-      throw core._input_('رقم الطلب غير صالح.');
+      throw Object.assign(core._input_('رقم الطلب غير صالح.'), { reason: 'INPUT_INVALID' });
     }
+    requestRef = id;
 
+    step = 'readiness';
     await store.assertReady();
+    step = 'idempotency';
     const old = await store.oldRequest(id);
     if (old.found) {
       let rebuilt;
       try {
         rebuilt = core._payload_(a.payload, old.existing, false);
       } catch (error) {
-        return respond(res, 200, { ok: false, message: DIFFERENT });
+        return finish(200, { ok: false, message: DIFFERENT }, { step: 'idempotency', outcome: 'refused', reason: 'REQUEST_CONFLICT', action: 'submit', detail: 'payload differs from the stored request' });
       }
-      if (!sameRequest(rebuilt, old)) return respond(res, 200, { ok: false, message: DIFFERENT });
-      return respond(res, 200, { ok: true, receipt: old.receipt, status: 'pending', message: REPLAY_MESSAGE });
+      if (!sameRequest(rebuilt, old)) {
+        return finish(200, { ok: false, message: DIFFERENT }, { step: 'idempotency', outcome: 'refused', reason: 'REQUEST_CONFLICT', action: 'submit', detail: 'payload differs from the stored request' });
+      }
+      return finish(200, { ok: true, receipt: old.receipt, status: 'pending', message: REPLAY_MESSAGE },
+        { step: 'idempotency', outcome: 'replay', reason: 'REPLAY', action: 'submit', detail: old.receipt });
     }
 
+    step = 'session';
     const tokenText = core._text_(a.sessionToken, 2000);
     const session = reqState.openSession(tokenText) ||
       await secrets.sessionStore().getJSON(secrets.sessionKey(tokenText));
-    if (!session) throw core._input_(SESSION_GONE);
+    if (!session) throw Object.assign(core._input_(SESSION_GONE), { reason: 'SESSION_EXPIRED' });
 
+    step = 'payload';
     const p = core._payload_(a.payload, session.existing, true);
     const f = core._identityFields_(p);
+    identityRef = log.ref(f.id);
     if (!secrets.sealMatches(session.f, f)) {
-      throw core._input_('تغيّرت بيانات الهوية. عُد إلى خطوة الهوية.');
+      throw Object.assign(core._input_('تغيّرت بيانات الهوية. عُد إلى خطوة الهوية.'), { reason: 'RECORD_CHANGED' });
     }
     if (session.identityDetails &&
       (p.identityDetailsVersion !== 1 ||
         !secrets.sealMatches(session.identityDetails, core._identityDetails_(p, f)))) {
-      throw core._input_('تغيّر ملخص الهوية بعد تأكيده. عُد إلى خطوة الهوية وأعد التأكيد.');
+      throw Object.assign(core._input_('تغيّر ملخص الهوية بعد تأكيده. عُد إلى خطوة الهوية وأعد التأكيد.'), { reason: 'RECORD_CHANGED' });
     }
 
+    step = 'match';
     const matches = await store.findMatches(p.identityNumber, { force: true });
 
     if (session.existing) {
       if (session.profileHashVersion === 2 && p.profileVersion !== 1) {
-        throw core._input_('نسخة بيانات السجل غير صالحة. أعد خطوة الهوية.');
+        throw Object.assign(core._input_('نسخة بيانات السجل غير صالحة. أعد خطوة الهوية.'), { reason: 'INPUT_INVALID' });
       }
       if (matches.length !== 1 || matches[0].sheet !== p.specialty) {
-        throw core._input_('تغيّر السجل أو التخصص المطابق. أعد خطوة الهوية أو تواصل مع المشرف.');
+        throw Object.assign(core._input_('تغيّر السجل أو التخصص المطابق. أعد خطوة الهوية أو تواصل مع المشرف.'), { reason: 'RECORD_CHANGED' });
       }
       const stable = session.profileHashVersion === 2
         ? core._profileHash_(matches[0]) === session.profileHash
         : core._legacyProfileHashMatches_(matches[0], session.profileHash);
       if (!stable) {
-        throw core._input_(session.profileHashVersion === 2
+        throw Object.assign(core._input_(session.profileHashVersion === 2
           ? 'تغيّرت بيانات السجل بعد عرضها. أعد خطوة الهوية لمراجعة أحدث بيانات.'
-          : 'تغيّر السجل بعد إنشاء المسودة القديمة؛ لم نطبّق المسودة تلقائيًا. أعد خطوة الهوية لمراجعة أحدث بيانات.');
+          : 'تغيّر السجل بعد إنشاء المسودة القديمة؛ لم نطبّق المسودة تلقائيًا. أعد خطوة الهوية لمراجعة أحدث بيانات.'), { reason: 'RECORD_CHANGED' });
       }
     }
 
     if (p.profileVersion === 1) {
       if (!p.requestCorrection && !core._sameProfileRequest_(p, core._publicProfile_(matches[0]))) {
-        throw core._input_('لتغيير البيانات المحفوظة اختر تعديل البيانات، ثم أرسل التصحيح للمراجعة.');
+        throw Object.assign(core._input_('لتغيير البيانات المحفوظة اختر تعديل البيانات، ثم أرسل التصحيح للمراجعة.'), { reason: 'INPUT_INVALID' });
       }
     }
 
     if (session.existing && !p.requestCorrection) {
+      step = 'attendance_write';
       const direct = await store.directAttendance(p, matches);
-      return respond(res, 200, {
+      return finish(200, {
         ok: true,
         status: 'recorded',
         existing: true,
@@ -120,6 +173,9 @@ module.exports = async (req, res) => {
         row: direct.row,
         attendance: p.date,
         message: RECORDED_MESSAGE,
+      }, {
+        step: 'attendance_write', outcome: 'recorded', reason: 'OK', action: 'attendance_write',
+        detail: 'row=' + direct.row,
       });
     }
 
@@ -128,10 +184,10 @@ module.exports = async (req, res) => {
     if (p.profileVersion === 1 && p.requestCorrection) readable = core._correctionSummary_(p) + '\n\n' + readable;
     if (p.identityDetailsVersion === 1) readable = core._identityDetailsSummary_(p) + '\n\n' + readable;
     if (snapshot.length > 45000 || readable.length > 45000) {
-      throw core._input_('السجلات المطابقة كثيرة؛ تواصل مع المشرف للمراجعة المباشرة.');
+      throw Object.assign(core._input_('السجلات المطابقة كثيرة؛ تواصل مع المشرف للمراجعة المباشرة.'), { reason: 'INPUT_INVALID' });
     }
     if (old.lastRow > core.ERCV.MAX_REQUESTS) {
-      throw core._input_('بلغ النموذج حد السجلات. تواصل مع المشرف.');
+      throw Object.assign(core._input_('بلغ النموذج حد السجلات. تواصل مع المشرف.'), { reason: 'INPUT_INVALID' });
     }
 
     const receipt = 'ERCV-' + crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase();
@@ -145,19 +201,39 @@ module.exports = async (req, res) => {
       p.whatsappConfirm, '', matches.length,
     ];
 
+    step = 'review_append';
     writing = true;
     const saved = await store.appendReview(row);
-    return respond(res, 200, {
+    return finish(200, {
       ok: true,
       receipt: saved.receipt || receipt,
       status: 'pending',
       message: PENDING_MESSAGE,
+    }, {
+      step: 'review_append', outcome: 'pending', reason: 'OK',
+      action: p.requestCorrection ? 'correction' : 'review_append',
+      detail: 'receipt=' + (saved.receipt || receipt),
     });
   } catch (error) {
+    /* The failing step and Google's own words go to the logs and the audit tab,
+     * never to the caller. Without this a refused write is indistinguishable
+     * from a network blip and nobody can tell what happened. */
+    const upstream = String((error && error.message) || error);
+    const reason = log.reasonFor(error);
+    const gstatus = log.gstatusFor(error);
     if (!writing && error && error.input) {
-      return respond(res, 200, { ok: false, notAccepted: true, message: error.message });
+      return finish(200, { ok: false, notAccepted: true, message: error.message },
+        { outcome: 'refused', reason, gstatus, gmsg: upstream, action: 'error', detail: step + ': ' + upstream });
     }
-    if (error && error.setup) return respond(res, 200, { ok: false, message: SETUP_MESSAGE });
-    return respond(res, 200, { ok: false, message: RETRY_MESSAGE });
+    if (reason === 'WRITE_REFUSED') {
+      return finish(200, { ok: false, notAccepted: true, message: WRITE_REFUSED_MESSAGE },
+        { outcome: 'refused', reason, gstatus, gmsg: upstream, action: 'error', detail: step + ': ' + upstream });
+    }
+    if (error && error.setup) {
+      return finish(200, { ok: false, message: SETUP_MESSAGE },
+        { outcome: 'failed', reason: reason === 'OK' ? 'SETUP_REQUIRED' : reason, gstatus, gmsg: upstream, action: 'error', detail: step + ': ' + upstream });
+    }
+    return finish(200, { ok: false, message: RETRY_MESSAGE },
+      { outcome: 'failed', reason, gstatus, gmsg: upstream, action: 'error', detail: step + ': ' + upstream });
   }
 };

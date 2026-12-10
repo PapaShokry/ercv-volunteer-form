@@ -147,6 +147,46 @@ test('sessions hold a digest and the full flow still works', async () => {
   assert.ok(!dump.includes('41.0.0.1'), 'raw client address leaked into the cache');
 });
 
+test('a refused write is reported as refused, not as retryable', async () => {
+  const cfg = await call(bootstrap, {});
+  const started = await call(begin, Object.assign({ nonce: cfg.nonce }, identityBody(NEW_ID)));
+  assert.equal(started.ok, true, JSON.stringify(started));
+  const realAppend = store.appendReview;
+  const logged = [];
+  const realError = console.error;
+  const realLog = console.log;
+  console.error = (line) => logged.push(String(line));
+  console.log = (line) => logged.push(String(line));
+  store.appendReview = async () => {
+    throw new Error('SHEETS_400: Invalid requests[0]: You are trying to edit a protected cell or object.');
+  };
+  let refused;
+  try {
+    refused = await call(submit, {
+      sessionToken: started.sessionToken,
+      requestId: '11111111-2222-4333-8444-555555555555',
+      payload: payloadFor(NEW_ID, NEW_PHONE),
+    });
+  } finally {
+    store.appendReview = realAppend;
+    console.error = realError;
+    console.log = realLog;
+  }
+  assert.equal(refused.ok, false);
+  assert.equal(refused.notAccepted, true);
+  assert.match(refused.message, /سجل المراجعة/);
+  assert.doesNotMatch(refused.message, /أعد المحاولة/);
+  assert.equal(JSON.stringify(refused).includes('protected cell'), false, 'upstream text leaked to the caller');
+  const parsed = logged.map((line) => { try { return JSON.parse(line); } catch (e) { return null; } }).filter(Boolean);
+  const failure = parsed.find((line) => line.stage === 'submit' && line.outcome === 'refused');
+  assert.ok(failure, 'no submit log line: ' + logged.join(' | '));
+  assert.equal(failure.step, 'review_append');
+  assert.equal(failure.reason, 'WRITE_REFUSED');
+  assert.equal(failure.gstatus, 400);
+  assert.match(failure.gmsg, /protected cell/, 'the upstream reason was not logged');
+  assert.equal(JSON.stringify(failure).includes(NEW_ID), false, 'the identity reached the log');
+});
+
 test('health reports the hashing mode behind the diagnostics token', async () => {
   const report = await callDiag(health, {});
   assert.equal(report.identityHashing, 'hmac-sha256');

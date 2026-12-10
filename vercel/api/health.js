@@ -14,6 +14,8 @@ const sheets = require('../lib/sheets');
 const redis = require('../lib/redis');
 const secrets = require('../lib/secrets');
 const state = require('../lib/state');
+const audit = require('../lib/audit');
+const log = require('../lib/log');
 const { respond, accepting } = require('../lib/http');
 
 const DIAG_TOKEN = String(process.env.ERCV_DIAG_TOKEN || '').trim();
@@ -76,15 +78,27 @@ module.exports = async (req, res) => {
     console.error('[health] data unreachable: ' + detail.reason + ' :: ' + String((error && error.message) || error).slice(0, 300));
   }
 
-  if (reachable) {
-    console.log('[health] ok ' + JSON.stringify(detail));
-  } else {
-    console.log('[health] degraded ' + JSON.stringify(detail));
-  }
+  log.log({
+    stage: 'health', step: 'reachability', outcome: reachable ? 'ok' : 'failed',
+    reason: reachable ? 'OK' : (detail.reason || 'UPSTREAM_ERROR'),
+    identityHashing: detail.identityHashing, sessions: detail.sessions,
+  });
 
   const body = reachable
     ? { ok: true, status: 'operational', data: 'reachable' }
     : { ok: false, status: 'degraded', data: 'unreachable' };
-  if (diagAllowed(req)) Object.assign(body, detail);
+  if (diagAllowed(req)) {
+    Object.assign(body, detail);
+    /* What the operator actually wants to see: what failed recently, and the
+     * tail of the audit tab, without shell access. */
+    if (reachable) {
+      const entries = await audit.recent(20);
+      body.auditTab = audit.TAB;
+      body.auditTail = Array.isArray(entries) ? entries.slice(-10) : entries;
+      body.recentFailures = Array.isArray(entries)
+        ? entries.filter((e) => e.outcome && e.outcome !== 'ok' && e.outcome !== 'new' && e.outcome !== 'matched').slice(-10)
+        : [];
+    }
+  }
   return respond(res, reachable ? 200 : 503, body);
 };

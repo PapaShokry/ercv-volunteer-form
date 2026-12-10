@@ -54,6 +54,8 @@ function parseA1(a1) {
     row1: r1 ? Number(r1) : 1,
     col2: c2 ? colToNum(c2.toUpperCase()) : (c1 ? colToNum(c1.toUpperCase()) : null),
     row2: r2 ? Number(r2) : (r1 ? Number(r1) : null),
+    // `A2:H` with no end row means "to the end of the sheet", as Google reads it.
+    openEnd: m[3] !== undefined && !r2,
   };
 }
 
@@ -65,7 +67,7 @@ function createMock(options) {
   function readRange(tab, spec) {
     const grid = tabs[tab] || [];
     const row1 = spec.row1;
-    const row2 = spec.row2 == null ? grid.length : spec.row2;
+    const row2 = spec.openEnd || spec.row2 == null ? grid.length : spec.row2;
     const col1 = spec.col1;
     const col2 = spec.col2 == null ? col1 : spec.col2;
     const out = [];
@@ -132,6 +134,25 @@ function createMock(options) {
       return new Response('<!DOCTYPE html><html><body>Bad Request</body></html>', {
         status: 400, headers: { 'content-type': 'text/html' },
       });
+    }
+    const batchMatch = /^\/v4\/spreadsheets\/[^/]+:batchUpdate$/.exec(path);
+    if (batchMatch && method === 'POST') {
+      const body = JSON.parse(init.body);
+      const replies = [];
+      for (const request of body.requests || []) {
+        if (request.addSheet) {
+          const title = request.addSheet.properties.title;
+          if (!tabs[title]) tabs[title] = [];
+          replies.push({ addSheet: { properties: { sheetId: Object.keys(tabs).length, title } } });
+        } else if (request.updateSheetProperties) {
+          replies.push({ updateSheetProperties: {} });
+        } else if (request.addProtectedRange) {
+          replies.push({ addProtectedRange: { protectedRange: { protectedRangeId: 1 } } });
+        } else {
+          throw new Error('MOCK_UNHANDLED batchUpdate ' + JSON.stringify(request).slice(0, 80));
+        }
+      }
+      return json({ spreadsheetId: 'mock', replies });
     }
     const appendMatch = /^\/v4\/spreadsheets\/[^/]+\/values\/(.+):append$/.exec(path);
     if (appendMatch && method === 'POST') {

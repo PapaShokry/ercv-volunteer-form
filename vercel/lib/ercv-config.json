@@ -1,6 +1,17 @@
 {
   "OWNER": "islamshokry7@gmail.com",
   "REVIEW_SHEET": "طلبات_مراجعة_المتطوعين",
+  "AUDIT_SHEET": "سجل_التطبيق",
+  "AUDIT_HEAD": [
+    "الوقت",
+    "requestId",
+    "الإجراء",
+    "النتيجة",
+    "رمز السبب",
+    "HTTP",
+    "مرجع الهوية",
+    "تفصيل"
+  ],
   "TZ": "Africa/Cairo",
   "MARKER": 1,
   "ACCEPTING": true,

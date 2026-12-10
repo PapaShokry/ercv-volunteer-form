@@ -35,6 +35,7 @@ rows. It does not need Drive access.
 | `ERCV_STATE_KEY` | no | Defaults to `ERCV_INDEX_SALT` |
 | `ERCV_INDEX_TTL` | no | Default 180 seconds |
 | `ERCV_RESIDENCE_HMAC_SECRET` | no | Enables the residence prefill |
+| `ERCV_AUDIT` | no | `0` turns off the audit tab, logs stay on |
 
 Environment changes only take effect on a new deployment: redeploy after editing them.
 
@@ -74,11 +75,23 @@ Vercel keeps every deployment: promote the previous one from the project's Deplo
 tab. Rolling back the code does not roll back the sheet, and the sheet is the source
 of truth, so a rollback is safe for data.
 
-## 6. Logs
+## 6. Logs and the audit tab
 
-Function logs carry one line per health check and a reason code on failure. They never
-carry identity numbers, phone numbers or payloads. When debugging a failed request,
-read the response message the volunteer saw, then the log line, in that order.
+Function logs carry one JSON line per request: stage, step, outcome, reason code,
+Google's status, elapsed time and an identity digest. They never carry identity
+numbers, phone numbers or payloads. When debugging a failed request, read the response
+message the volunteer saw, then the log line, in that order.
+
+The app also appends to a tab named `سجل_التطبيق`, creating it with its header row on
+first use. That is the trail to read for "what has been happening": timestamp, request
+id, action, outcome, reason code, Google's status, identity digest, detail. If the
+append fails, the request still completes and the failure is logged, so the tab can
+never take the form down. Do not protect that tab in a way that excludes the service
+account.
+
+With `ERCV_DIAG_TOKEN` set, `GET /api/health` with the `x-ercv-diag-token` header
+returns `auditTail` (the last ten entries) and `recentFailures` (the last ten that did
+not end well), which is usually faster than reading the logs.
 
 ## Troubleshooting
 

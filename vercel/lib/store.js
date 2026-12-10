@@ -166,6 +166,11 @@ async function identityIndex(force) {
   return built;
 }
 
+/** Drop the cached tab list, so a tab created at runtime is seen at once. */
+async function invalidateMeta() {
+  await redis.del(KEY.meta);
+}
+
 async function invalidateIndex() {
   indexMemory = { at: 0, sheets: null };
   await redis.del(KEY.index);
@@ -320,6 +325,6 @@ function config() { return core._config_(); }
 
 module.exports = {
   ERCV, REVIEW, sourceId, columnLetter, meta, headerRow, validateSourceHeaders,
-  assertReady, identityIndex, indexKey, invalidateIndex, findMatches, oldRequest, appendReview,
+  assertReady, identityIndex, indexKey, invalidateMeta, invalidateIndex, findMatches, oldRequest, appendReview,
   directAttendance, residenceReader, config,
 };

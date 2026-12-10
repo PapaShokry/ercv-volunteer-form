@@ -109,6 +109,15 @@ async function batchGet(id, ranges, render) {
   return (body && body.valueRanges) || [];
 }
 
+/* Creating a tab is the one structural write the app does, for the audit tab. */
+async function addSheet(id, title) {
+  return request('/' + encodeURIComponent(id) + ':batchUpdate', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ requests: [{ addSheet: { properties: { title } } }] }),
+  });
+}
+
 async function append(id, a1, values) {
   return request('/' + encodeURIComponent(id) + '/values/' + encodeURIComponent(a1) +
     ':append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS&includeValuesInResponse=false', {
@@ -127,4 +136,4 @@ async function update(id, a1, values) {
   });
 }
 
-module.exports = { hasCredentials, credentials, accessToken, getMeta, getValues, batchGet, append, update, quote, range };
+module.exports = { hasCredentials, credentials, accessToken, getMeta, getValues, batchGet, append, update, addSheet, quote, range };
