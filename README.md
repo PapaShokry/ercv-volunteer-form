@@ -1,5 +1,6 @@
 # ERCV Volunteer Registration
 
+[![CI](https://github.com/PapaShokry/ercv-volunteer-form/actions/workflows/ci.yml/badge.svg)](https://github.com/PapaShokry/ercv-volunteer-form/actions/workflows/ci.yml)
 [![Live](https://img.shields.io/badge/live-ercv--volunteer--form-000000?logo=vercel&logoColor=white)](https://ercv-volunteer-form-58xi.vercel.app)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node 22](https://img.shields.io/badge/node-22.x-339933?logo=node.js&logoColor=white)](vercel/package.json)
