@@ -29,7 +29,17 @@ const KEY = {
   headers: (s) => 'ercv:head:v2:' + s,
 };
 
-function sourceId() { return process.env.ERCV_SOURCE_ID || ERCV.SOURCE_ID; }
+/* The sheet id is configuration, never source: this repo is public, and the
+ * sheet is link-shared, so a committed id is a committed edit link. */
+function sourceId() {
+  const id = String(process.env.ERCV_SOURCE_ID || '').trim();
+  if (!id) {
+    const error = new Error('ERCV_SOURCE_ID_MISSING');
+    error.setup = true;
+    throw error;
+  }
+  return id;
+}
 
 function columnLetter(n) {
   let s = '';

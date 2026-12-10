@@ -3,6 +3,8 @@
  * identifying: the index is built per request and sessions stay in this
  * instance's memory. */
 process.env.ERCV_ACCEPTING = '1';
+process.env.ERCV_SOURCE_ID = 'unit-test-source-id';
+process.env.ERCV_DIAG_TOKEN = 'unit-test-diag-token';
 delete process.env.ERCV_INDEX_SALT;
 delete process.env.UPSTASH_REDIS_REST_URL;
 delete process.env.UPSTASH_REDIS_REST_TOKEN;
@@ -50,6 +52,15 @@ async function call(handler, body) {
   await handler({ method: 'POST', headers: { 'x-forwarded-for': '41.0.0.1' }, body }, res);
   return res.payload;
 }
+async function callDiag(handler, body) {
+  const res = makeRes();
+  await handler({
+    method: 'GET',
+    headers: { 'x-forwarded-for': '41.0.0.1', 'x-ercv-diag-token': process.env.ERCV_DIAG_TOKEN },
+    body,
+  }, res);
+  return res.payload;
+}
 
 test('no salt: the app still works', async () => {
   assert.equal(secrets.enabled, false);
@@ -84,7 +95,7 @@ test('no salt: nothing identifying is offered to the shared cache', () => {
 });
 
 test('no salt: health says hashing is off', async () => {
-  const report = await call(health, {});
+  const report = await callDiag(health, {});
   assert.equal(report.identityHashing, 'off');
   assert.equal(report.indexCache, 'disabled');
   assert.equal(report.sessions, 'per-instance-memory');

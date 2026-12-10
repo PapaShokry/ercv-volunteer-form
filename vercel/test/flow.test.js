@@ -1,5 +1,7 @@
 'use strict';
 process.env.ERCV_ACCEPTING = '1';
+process.env.ERCV_SOURCE_ID = 'unit-test-source-id';
+process.env.ERCV_DIAG_TOKEN = 'unit-test-diag-token';
 delete process.env.UPSTASH_REDIS_REST_URL;
 delete process.env.UPSTASH_REDIS_REST_TOKEN;
 

@@ -16,7 +16,7 @@ the payload shape and the payload hash are byte-identical.
 | api/bootstrap.js | Config lists, current month window, nonce |
 | api/begin.js | Identity validation + match against the 7 specialty tabs |
 | api/submit.js | Attendance-only write, or append a PENDING row to the review tab |
-| api/health.js | What is configured and whether the sheet answers |
+| api/health.js | Public: whether the app is up and can reach its data, nothing more. Full diagnostics need the `x-ercv-diag-token` header and go to the logs as well. |
 | lib/ercv-core.js | The Apps Script validation functions, extracted verbatim |
 | lib/store.js | Sheets reads/writes + Redis caching |
 | lib/sheets.js | Sheets v4 REST client (service-account JWT, no SDK) |
@@ -34,7 +34,8 @@ same 30 columns with the same payload hash, so the module accepts its rows.
 | GOOGLE_SERVICE_ACCOUNT_JSON | yes | Service-account key (raw JSON or base64) for the Sheet |
 | UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN | no | Shared cache (KV_REST_API_URL / KV_REST_API_TOKEN also work) |
 | ERCV_ACCEPTING | no | 0 pauses registration with the Arabic pause message |
-| ERCV_SOURCE_ID | no | Overrides the spreadsheet id |
+| ERCV_DIAG_TOKEN | no | Unlocks the detailed /api/health report via the `x-ercv-diag-token` header. Without it the endpoint is status only. |
+| ERCV_SOURCE_ID | yes | The spreadsheet id. Kept out of the repo: the source sheet is link-shared, so a committed id is a committed edit link. |
 | ERCV_INDEX_TTL | no | Seconds the identity index stays cached (default 180) |
 | ERCV_RESIDENCE_HMAC_SECRET | no | Enables the residence-governorate prefill |
 

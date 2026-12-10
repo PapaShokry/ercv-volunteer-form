@@ -1,5 +1,14 @@
 'use strict';
-const core = require('../lib/ercv-core');
+/* Public health: whether the app is up, and whether it can reach its data. That
+ * is all an unauthenticated caller gets. The source sheet's id, its title and
+ * its tab names stay out of the response: the source sheet is link-shared, so
+ * its id doubles as an edit link to volunteers' records. The same goes for
+ * upstream error text, which is logged instead of returned.
+ *
+ * Full diagnostics are behind ERCV_DIAG_TOKEN, sent as x-ercv-diag-token. With
+ * no token configured there is no authenticated path at all. */
+
+const crypto = require('crypto');
 const store = require('../lib/store');
 const sheets = require('../lib/sheets');
 const redis = require('../lib/redis');
@@ -7,9 +16,34 @@ const secrets = require('../lib/secrets');
 const state = require('../lib/state');
 const { respond, accepting } = require('../lib/http');
 
+const DIAG_TOKEN = String(process.env.ERCV_DIAG_TOKEN || '').trim();
+
+function diagAllowed(req) {
+  if (!DIAG_TOKEN) return false;
+  const raw = req.headers && (req.headers['x-ercv-diag-token'] || '');
+  const given = String(Array.isArray(raw) ? raw[0] : raw || '').trim();
+  if (!given || given.length !== DIAG_TOKEN.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(given, 'utf8'), Buffer.from(DIAG_TOKEN, 'utf8'));
+  } catch (error) {
+    return false;
+  }
+}
+
+/** Coarse code for the logs and the authenticated view. The upstream message
+ * itself never leaves the process. */
+function reasonFor(error) {
+  const message = String((error && error.message) || '');
+  if (error && error.setup) return 'setup_required';
+  if (/^ERCV_SOURCE_ID/.test(message)) return 'source_id_missing';
+  if (message === 'REVIEW_NOT_READY') return 'review_tab_missing';
+  if (message === 'REVIEW_HEADERS') return 'review_headers_changed';
+  if (/credential/i.test(message)) return 'credentials_rejected';
+  return 'data_unreachable';
+}
+
 module.exports = async (req, res) => {
-  const report = {
-    ok: false,
+  const detail = {
     app: 'ercv-volunteer-form',
     accepting: accepting(),
     googleCredentials: sheets.hasCredentials(),
@@ -18,24 +52,39 @@ module.exports = async (req, res) => {
     indexCache: secrets.enabled ? (redis.enabled ? 'shared-redis' : 'per-instance') : 'disabled',
     sessions: state.enabled ? 'sealed-token' : 'per-instance-memory',
     requestState: state.enabled ? 'stateless' : 'per-instance',
-    sourceId: store.sourceId(),
-    today: core._today_(),
-    monthWindow: { min: core._minDate_(), max: core._maxDate_() },
   };
-  if (!secrets.enabled) {
-    report.warnings = ['ERCV_INDEX_SALT is not set: the identity index is not cached in Redis and sessions stay in this instance.'];
+  try {
+    store.sourceId();
+    detail.sourceConfigured = true;
+  } catch (error) {
+    detail.sourceConfigured = false;
   }
+  if (!secrets.enabled) {
+    detail.warnings = ['ERCV_INDEX_SALT is not set: the identity index is not cached in Redis and sessions stay in this instance.'];
+  }
+
+  let reachable = false;
   try {
     const meta = await store.meta();
-    report.sheetTitle = meta.title;
-    report.tabs = (meta.sheets || []).map((s) => s.title);
+    detail.sheetTitle = meta.title;
+    detail.tabs = (meta.sheets || []).map((s) => s.title);
     const review = await store.assertReady();
-    report.reviewTab = review.title;
-    report.sheetReadable = true;
-    report.ok = true;
+    detail.reviewTab = review.title;
+    reachable = true;
   } catch (error) {
-    report.error = String((error && error.message) || error).slice(0, 200);
-    if (error && error.setup) report.setupRequired = true;
+    detail.reason = reasonFor(error);
+    console.error('[health] data unreachable: ' + detail.reason + ' :: ' + String((error && error.message) || error).slice(0, 300));
   }
-  return respond(res, report.ok ? 200 : 503, report);
+
+  if (reachable) {
+    console.log('[health] ok ' + JSON.stringify(detail));
+  } else {
+    console.log('[health] degraded ' + JSON.stringify(detail));
+  }
+
+  const body = reachable
+    ? { ok: true, status: 'operational', data: 'reachable' }
+    : { ok: false, status: 'degraded', data: 'unreachable' };
+  if (diagAllowed(req)) Object.assign(body, detail);
+  return respond(res, reachable ? 200 : 503, body);
 };

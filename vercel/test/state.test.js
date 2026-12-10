@@ -2,6 +2,8 @@
 /* Two requests in a row can land on two different Vercel instances. Nothing the
  * form needs may live only in one instance's memory. */
 process.env.ERCV_ACCEPTING = '1';
+process.env.ERCV_SOURCE_ID = 'unit-test-source-id';
+process.env.ERCV_DIAG_TOKEN = 'unit-test-diag-token';
 process.env.ERCV_INDEX_SALT = 'unit-test-salt-0123456789abcdef';
 delete process.env.UPSTASH_REDIS_REST_URL;
 delete process.env.UPSTASH_REDIS_REST_TOKEN;

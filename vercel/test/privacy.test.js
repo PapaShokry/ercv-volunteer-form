@@ -2,6 +2,8 @@
 /* Nothing identifying may reach the cache: the identity index is keyed by an
  * HMAC, sessions keep a digest, and rate-limit keys hold a digest of the IP. */
 process.env.ERCV_ACCEPTING = '1';
+process.env.ERCV_SOURCE_ID = 'unit-test-source-id';
+process.env.ERCV_DIAG_TOKEN = 'unit-test-diag-token';
 process.env.ERCV_INDEX_SALT = 'unit-test-salt-0123456789abcdef';
 delete process.env.UPSTASH_REDIS_REST_URL;
 delete process.env.UPSTASH_REDIS_REST_TOKEN;
@@ -52,6 +54,16 @@ function makeRes() {
 async function call(handler, body) {
   const res = makeRes();
   await handler(makeReq(body), res);
+  return res.payload;
+}
+/* Health diagnostics need the token; the public surface must not carry them. */
+async function callDiag(handler, body, token) {
+  const res = makeRes();
+  await handler({
+    method: 'GET',
+    headers: { 'x-forwarded-for': '41.0.0.1', 'x-ercv-diag-token': token === undefined ? process.env.ERCV_DIAG_TOKEN : token },
+    body,
+  }, res);
   return res.payload;
 }
 function identityBody(id) {
@@ -135,10 +147,29 @@ test('sessions hold a digest and the full flow still works', async () => {
   assert.ok(!dump.includes('41.0.0.1'), 'raw client address leaked into the cache');
 });
 
-test('health reports the hashing mode', async () => {
-  const report = await call(health, {});
+test('health reports the hashing mode behind the diagnostics token', async () => {
+  const report = await callDiag(health, {});
   assert.equal(report.identityHashing, 'hmac-sha256');
   assert.equal(report.sessions, 'sealed-token');
   assert.equal(report.requestState, 'stateless');
   assert.equal(report.warnings, undefined);
+});
+
+test('public health carries only up/down and reachability', async () => {
+  const report = await call(health, {});
+  assert.deepEqual(Object.keys(report).sort(), ['data', 'ok', 'status']);
+  assert.equal(report.ok, true);
+  assert.equal(report.status, 'operational');
+  assert.equal(report.data, 'reachable');
+  const text = JSON.stringify(report);
+  for (const name of [core.ERCV.REVIEW_SHEET].concat(core.ERCV.SHEETS)) {
+    assert.equal(text.includes(name), false, 'health leaked a sheet or tab name');
+  }
+  assert.equal(/[A-Za-z0-9_-]{25,}/.test(text), false, 'health leaked an opaque identifier');
+  assert.equal(text.includes('unit-test-source-id'), false, 'health leaked the source id');
+});
+
+test('public health hides the same detail when the diagnostics token is wrong', async () => {
+  const report = await callDiag(health, {}, 'not-the-token');
+  assert.deepEqual(Object.keys(report).sort(), ['data', 'ok', 'status']);
 });
