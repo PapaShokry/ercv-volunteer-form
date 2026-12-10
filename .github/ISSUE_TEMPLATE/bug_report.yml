@@ -1,0 +1,46 @@
+name: Bug report
+description: Something in the form or the API does not behave as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not include national ID numbers, phone numbers or anything else that
+        identifies a volunteer. Redact screenshots before attaching them.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, in your own words. The Arabic message shown is useful.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - Stage 1 - الهوية
+        - Stage 2 - البيانات
+        - Stage 3 - المراجعة
+        - Stage 4 - الإيصال
+        - An API endpoint
+        - The health check
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and browser
+      placeholder: iPhone 13, Safari 18 / Windows 11, Chrome 131
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Screenshots, the time it happened, whether it happens every time.

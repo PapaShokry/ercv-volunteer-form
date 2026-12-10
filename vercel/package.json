@@ -3,9 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "description": "ERCV volunteer registration form on Vercel: same Google Sheet, Redis-cached lookups",
-  "engines": { "node": "22.x" },
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
-    "test": "node --test test/",
+    "test": "node --test test/*.test.js",
     "dev": "node scripts/dev-server.js"
   }
 }
