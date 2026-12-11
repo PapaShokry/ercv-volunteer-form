@@ -165,6 +165,9 @@ test('the diagnostics endpoint shows the audit tail and recent failures', async 
   assert.ok(Array.isArray(report.auditTail) && report.auditTail.length > 0);
   assert.ok(Array.isArray(report.recentFailures));
   assert.ok(report.recentFailures.some((e) => e.reason === 'WRITE_REFUSED'), JSON.stringify(report.recentFailures));
+  // A healthy submission is not a failure, however it ends.
+  assert.ok(report.recentFailures.every((e) => e.outcome === 'refused' || e.outcome === 'failed'),
+    JSON.stringify(report.recentFailures));
   const publicReport = await call(health, {});
   assert.deepEqual(Object.keys(publicReport).sort(), ['data', 'ok', 'status']);
 });

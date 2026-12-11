@@ -95,8 +95,11 @@ module.exports = async (req, res) => {
       const entries = await audit.recent(20);
       body.auditTab = audit.TAB;
       body.auditTail = Array.isArray(entries) ? entries.slice(-10) : entries;
+      /* Only a refusal or a failure is a failure. A recorded, pending or
+       * replayed request is the app working, and listing it here would send
+       * whoever reads the report after a healthy submission. */
       body.recentFailures = Array.isArray(entries)
-        ? entries.filter((e) => e.outcome && e.outcome !== 'ok' && e.outcome !== 'new' && e.outcome !== 'matched').slice(-10)
+        ? entries.filter((e) => e.outcome === 'refused' || e.outcome === 'failed').slice(-10)
         : [];
     }
   }
