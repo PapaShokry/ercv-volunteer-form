@@ -28,9 +28,10 @@ function stamp() {
 /** Audit detail for an auto-applied correction: the fields that changed and a
  * short keyed digest of each before/after value, never the values themselves. */
 function autoDetail(diff, direct) {
-  let out = 'row=' + direct.row + ' attendance=' + direct.attendance;
-  for (const field of direct.fields) {
-    const d = diff[field] || {};
+  const changes = (diff && diff.changes) || {};
+  let out = 'row=' + direct.row + ' attendance=' + direct.attendance + (direct.marked === false ? ' marked=false' : '');
+  for (const field of direct.fields || []) {
+    const d = changes[field] || {};
     const pair = log.ref(d.before).slice(0, 6) + '>' + log.ref(d.after).slice(0, 6);
     out += ' ' + field + '=' + pair;
     if (out.length > 170) break;
@@ -176,23 +177,23 @@ module.exports = async (req, res) => {
       }
     }
 
-    /* The one place a correction decides between applying and queueing. While
-     * CORRECTION.AUTO_APPLY is false the verdict is always "queue", exactly as
-     * before; the hypothetical verdict goes to the logs only, so the policy can
-     * be watched on real traffic before it is switched on. */
-    const diff = session.existing ? core._correctionDiff_(p, core._publicProfile_(matches[0])) : {};
+    /* The one place a correction decides between applying and queueing.
+     * A submission that changes nothing is recorded as attendance and never
+     * reaches the queue; a real edit applies itself unless it touches a field
+     * that needs a supervisor, or one the app could not compare. */
+    const diff = session.existing ? core._correctionDiff_(p, core._publicProfile_(matches[0]))
+      : { changes: {}, unknown: [] };
     const rules = core._correctionRules_();
     const decision = core._correctionDecision_(diff, rules);
-    const would = rules.AUTO_APPLY ? decision : core._correctionDecision_(diff, Object.assign({}, rules, { AUTO_APPLY: true }));
     const policy = 'auto=' + (rules.AUTO_APPLY ? 'on' : 'off') +
       ' fields=' + (decision.fields.join(',') || 'none') +
-      ' would=' + (would.blocked.length ? 'review' : (would.fields.length ? 'apply' : 'nothing')) +
-      (would.blocked.length ? ' blocked=' + would.blocked.join(',') : '');
+      (diff.unknown.length ? ' unverified=' + diff.unknown.join(',') : '') +
+      ' verdict=' + decision.mode;
     let conflict = false;
 
     if (session.existing && (!p.requestCorrection || decision.apply)) {
       let direct = null;
-      if (p.requestCorrection) {
+      if (p.requestCorrection && decision.mode === 'apply') {
         step = 'correction_apply';
         try {
           direct = await store.applyCorrection(p, matches, diff);
@@ -204,8 +205,9 @@ module.exports = async (req, res) => {
           conflict = true;
         }
       } else {
-        step = 'attendance_write';
+        step = p.requestCorrection ? 'correction_noop' : 'attendance_write';
         direct = await store.directAttendance(p, matches);
+        if (direct) direct = Object.assign({}, direct, { fields: [], marked: true });
       }
       if (direct) {
         return finish(200, {
@@ -218,11 +220,11 @@ module.exports = async (req, res) => {
           message: RECORDED_MESSAGE,
         }, {
           step,
-          outcome: p.requestCorrection && decision.fields.length ? 'auto_applied' : 'recorded',
+          outcome: decision.mode === 'apply' ? 'auto_applied' : 'recorded',
           reason: 'OK',
           action: p.requestCorrection ? 'correction' : 'attendance_write',
           policy,
-          detail: p.requestCorrection ? autoDetail(diff, direct) : 'row=' + direct.row,
+          detail: decision.mode === 'apply' ? autoDetail(diff, direct) : 'row=' + direct.row + ' no_change',
         });
       }
     }
@@ -259,12 +261,13 @@ module.exports = async (req, res) => {
       message: PENDING_MESSAGE,
     }, {
       step: 'review_append', outcome: 'pending',
-      reason: !decision.disabled && decision.blocked.length ? 'AUTO_APPLY_BLOCKED'
+      reason: !decision.disabled && (decision.blocked.length || decision.unverified.length) ? 'AUTO_APPLY_BLOCKED'
         : (conflict ? 'CONFLICT' : 'OK'),
       action: p.requestCorrection ? 'correction' : 'review_append',
       policy,
       detail: (conflict ? 'auto_apply_conflict ' : '') +
         (!decision.disabled && decision.blocked.length ? 'blocked=' + decision.blocked.join(',') + ' ' : '') +
+        (!decision.disabled && decision.unverified.length ? 'unverified=' + decision.unverified.join(',') + ' ' : '') +
         'receipt=' + (saved.receipt || receipt),
     });
   } catch (error) {

@@ -152,50 +152,69 @@ range that excludes the service account.
 
 ## Correction policy
 
-A correction (the volunteer edits their saved data) can apply itself instead of
-waiting for a supervisor. The rule is one allow-list, evaluated in one place, and it
-ships switched off.
+A submission that changes nothing is recorded as attendance. A real edit applies
+itself, and the owner sees it: the changed cells are coloured and each carries a cell
+note with the previous value and the timestamp. Only fields that need a supervisor
+reach the review queue.
 
-`CORRECTION` in `lib/ercv-config.json`:
+The rule is one allow-list in `lib/ercv-config.json`, evaluated in one place
+(`api/submit.js` -> `core._correctionDiff_` -> `core._correctionDecision_`):
 
 | Key | Meaning |
 | --- | --- |
-| `AUTO_APPLY` | `false` in the shipped config. While false every correction queues, exactly as before |
-| `FIELDS` | Fields a correction may write by itself |
-| `REVIEW_FIELDS` | Fields that always go to the queue |
+| `AUTO_APPLY` | `true`. `ERCV_AUTO_APPLY=0` turns the policy off for a deployment without a code change |
+| `FIELDS` | Fields a correction may write by itself: `fullName`, `hasMembership`, `membershipNumber`, `issuingCenter`, `currentGovernorate` |
+| `REVIEW_FIELDS` | Fields that always go to the queue: `contactPhone`, `whatsapp`, `specialty`, `residenceGovernorate` |
 
-Shipped lists: `FIELDS` holds `hasMembership`, `membershipNumber`, `issuingCenter` and
-`currentGovernorate`; `REVIEW_FIELDS` holds `fullName`, `contactPhone`, `whatsapp`,
-`specialty` and `residenceGovernorate`. A field on neither list blocks the correction,
-so a field added later fails closed instead of auto-applying by accident.
+The national ID, the passport number and the identity details are not in either list
+because they never reach this point: a change to them is refused earlier by the sealed
+session check. A field on neither list blocks the correction, so a field added later
+fails closed instead of auto-applying by accident.
 
-Where it happens: `api/submit.js` computes a field-level diff between the submitted
-payload and the stored row (`core._correctionDiff_`), asks
-`core._correctionDecision_` for a verdict, and either calls
-`store.applyCorrection` or falls through to the review append. There is one decision
-point and no scattered conditions.
+The decision, in order:
+
+1. Nothing changed and nothing unverified: record the day. No review row, no
+   supervisor step, whether the policy is on or off.
+2. A changed field on the review list, on no list, or a field that could not be
+   compared: queue it, and say which field in the audit row.
+3. Otherwise: apply it.
 
 What an auto-applied correction writes, mirroring `_ERCV_AT_applyCorrection_`:
 
 - only the columns the diff names, as text, and only when the cell holds no formula
   (a formula sends the correction to the queue instead);
 - the attendance cell for the submitted day, exactly as plain attendance does;
-- nothing at all when the submitted profile already equals the stored one; that case
-  records the day and does not create a queue item.
+- nothing at all when the submitted profile already equals the stored one.
 
 Every write is read back and verified before success is reported. A conflict (a
 formula cell, an attendance cell already holding another value, an ambiguous match)
 falls back to the review queue rather than failing the request, because a supervisor
 can settle it and the volunteer cannot.
 
-Identity fields are outside this entirely: a change to the national ID, passport,
-phone identity details, birth date, sex or birth governorate is refused earlier by
-the sealed session check, so it never reaches the diff.
+### Seeing an automatic edit in the sheet
 
-While `AUTO_APPLY` is false the hypothetical verdict still goes to the function log as
-`policy: "auto=off fields=... would=apply|review|nothing"`, so the policy can be
-watched against real traffic before it is switched on. `ERCV_AUTO_APPLY=1` or `0`
-overrides the config value for a deployment without a code change.
+Each changed cell gets `backgroundColor` `#FFF2CC` (light yellow 3) and a cell note:
+
+```
+قيمة سابقة: <the value before the edit>
+2026-12-11 22:05 — تعديل تلقائي من المتطوع
+```
+
+The colour and the note are best effort: the values are already written and verified
+when they are applied, so a formatting failure is recorded in the audit row
+(`marked=false`) rather than failing the volunteer's request.
+
+### Residence
+
+Residence is stored in its own tab, `_ERCV_RESIDENCE_PROFILE_V1`, keyed by an HMAC of
+the identity whose secret lives in the Apps Script project, so the app cannot read it
+by key. It reads it the long way instead: the transfer module records the review
+receipt it came from, so a `TRANSFERRED` review row gives identity -> receipt ->
+residence. That map is cached under our own identity HMAC.
+
+When a volunteer's approved residence is unknown, a correction that carries one cannot
+be compared, so it goes to the queue rather than being recorded as "no change". That is
+deliberate: guessing there would drop the volunteer's edit silently.
 
 ## Parity with the Apps Script app
 

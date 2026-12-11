@@ -63,6 +63,8 @@ function createMock(options) {
   const tabs = options && options.tabs ? options.tabs : createWorkbook(options && options.seed);
   const calls = [];
   const writes = [];
+  const formats = [];
+  const notes = [];
 
   function readRange(tab, spec) {
     const grid = tabs[tab] || [];
@@ -108,7 +110,7 @@ function createMock(options) {
       return json({ access_token: 'mock-token', expires_in: 3600 });
     }
     const path = decodeURIComponent(u.pathname);
-    if (/^\/v4\/spreadsheets\/[^/]+$/.test(path)) {
+    if (/^\/v4\/spreadsheets\/[^/:]+$/.test(path)) {
       return json({
         spreadsheetId: 'mock',
         properties: { title: 'بدلات شهر 12' },
@@ -148,6 +150,12 @@ function createMock(options) {
           replies.push({ updateSheetProperties: {} });
         } else if (request.addProtectedRange) {
           replies.push({ addProtectedRange: { protectedRange: { protectedRangeId: 1 } } });
+        } else if (request.repeatCell) {
+          formats.push(request.repeatCell);
+          replies.push({ repeatCell: {} });
+        } else if (request.updateCells) {
+          notes.push(request.updateCells);
+          replies.push({ updateCells: {} });
         } else {
           throw new Error('MOCK_UNHANDLED batchUpdate ' + JSON.stringify(request).slice(0, 80));
         }
@@ -184,7 +192,7 @@ function createMock(options) {
     };
   }
 
-  return { tabs, calls, writes, handle, readRange };
+  return { tabs, calls, writes, formats, notes, handle, readRange };
 }
 
 function install(options) {

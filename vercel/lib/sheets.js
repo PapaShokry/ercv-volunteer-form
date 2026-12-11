@@ -136,4 +136,13 @@ async function update(id, a1, values) {
   });
 }
 
-module.exports = { hasCredentials, credentials, accessToken, getMeta, getValues, batchGet, append, update, addSheet, quote, range };
+/* Structural and formatting writes: tab creation, cell colour, cell notes. */
+async function batchUpdate(id, requests) {
+  return request('/' + encodeURIComponent(id) + ':batchUpdate', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ requests }),
+  });
+}
+
+module.exports = { hasCredentials, credentials, accessToken, getMeta, getValues, batchGet, append, update, addSheet, batchUpdate, quote, range };

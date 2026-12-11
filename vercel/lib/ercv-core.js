@@ -51,6 +51,7 @@ const Utilities = {
 // ERCV_RESIDENCE_HMAC_SECRET set (and a reader supplied by the store layer) the
 // prefill works exactly as before; without it the form just asks the volunteer.
 let residenceReader = null;
+let residenceFallback = null;
 let residenceSecret = process.env.ERCV_RESIDENCE_HMAC_SECRET || '';
 function setResidenceReader(fn) { residenceReader = fn; }
 function _residenceKey_(identity, createSecret) {
@@ -61,9 +62,22 @@ function _residenceKey_(identity, createSecret) {
   const hex = crypto.createHmac('sha256', secret).update('ERCV_RESIDENCE_V1\n' + normalized, 'utf8').digest('hex');
   return 'h1_' + hex;
 }
+/* Residence fallback, for when the HMAC secret the residence tab was built with
+ * is not configured. The store registers one: it reads the residence a
+ * supervisor approved (review receipt -> residence tab), so residence can be
+ * compared instead of being assumed unchanged. */
+function setResidenceFallback(fn) { residenceFallback = fn; }
 function _residenceGet_(identity) {
-  if (!residenceReader || !residenceSecret) return '';
-  try { return residenceReader(_residenceKey_(identity, false)) || ''; } catch (e) { return ''; }
+  var key = _match_(identity);
+  if (!key) return '';
+  try {
+    if (residenceReader && residenceSecret) {
+      var stored = residenceReader(_residenceKey_(key, false));
+      if (stored) return stored;
+    }
+    if (residenceFallback) return residenceFallback(key) || '';
+  } catch (e) { /* a residence read must never fail a request */ }
+  return '';
 }
 
 // ---- extracted from the deployed Code.gs --------------------------------
@@ -393,14 +407,19 @@ function _correctionRules_() {
 
 /* Field-level diff between what the volunteer just sent and what the record
  * holds. Values are normalized the way the transfer normalizes them: trimmed
- * text, membership fields emptied when there is no membership. */
+ * text, membership fields emptied when there is no membership.
+ *
+ * Returns {changes, unknown}. A field whose stored value cannot be read is
+ * reported in `unknown`, never treated as unchanged: residence lives in its own
+ * tab, and guessing there would drop the volunteer's edit. */
 function _correctionDiff_(p, saved) {
   var s = saved || {},
-    diff = {};
+    changes = {},
+    unknown = [];
   function note(name, before, after) {
     var b = _safe_(before, 200).trim(),
       a = _safe_(after, 200).trim();
-    if (b !== a) diff[name] = { before: b, after: a };
+    if (b !== a) changes[name] = { before: b, after: a };
   }
   var member = p.hasMembership === true;
   note("fullName", s.fullName, p.fullName);
@@ -409,30 +428,39 @@ function _correctionDiff_(p, saved) {
   note("membershipNumber", s.membershipNumber, member ? p.membershipNumber : "");
   note("issuingCenter", s.issuingCenter, member ? p.issuingCenter : "");
   note("currentGovernorate", s.currentGovernorate, p.currentGovernorate);
-  /* Residence lives in its own sheet. An empty stored value means there is
-   * nothing to disagree with; a known stored value that differs is a change. */
   if (s.residenceGovernorate) note("residenceGovernorate", s.residenceGovernorate, p.residenceGovernorate);
+  else if (_safe_(p.residenceGovernorate, 80).trim()) unknown.push("residenceGovernorate");
   note("whatsapp", s.whatsapp, p.whatsapp);
   note("specialty", s.specialty, p.specialty);
-  return diff;
+  return { changes: changes, unknown: unknown };
 }
 
-/* The decision, pure: apply, or queue and say which field blocked it. */
+/* The decision, pure: apply, or queue and say which field blocked it.
+ *
+ *  - nothing changed and nothing unverified -> record the day, never queue it;
+ *  - a changed field on the review list, on no list at all, or a field that
+ *    could not be compared -> queue;
+ *  - otherwise apply. */
 function _correctionDecision_(diff, rules) {
-  var fields = Object.keys(diff || {}),
-    cfg = rules || {},
-    allow = cfg.FIELDS || [],
-    review = cfg.REVIEW_FIELDS || [];
-  if (cfg.AUTO_APPLY !== true) {
-    return { apply: false, disabled: true, fields: fields, blocked: [] };
+  var changes = (diff && diff.changes) || {},
+    unknown = (diff && diff.unknown) || [],
+    fields = Object.keys(changes),
+    cfg = rules || {};
+  if (!fields.length && !unknown.length) {
+    return { apply: true, mode: "no_change", fields: [], blocked: [], unverified: [] };
   }
+  if (cfg.AUTO_APPLY !== true) {
+    return { apply: false, disabled: true, mode: "queued", fields: fields, blocked: [], unverified: unknown };
+  }
+  var allow = cfg.FIELDS || [],
+    review = cfg.REVIEW_FIELDS || [];
   var blocked = fields.filter(function (f) {
     return review.indexOf(f) >= 0 || allow.indexOf(f) < 0;
   });
-  if (blocked.length) return { apply: false, disabled: false, fields: fields, blocked: blocked };
-  /* Nothing changed: the submitted profile is the stored one, so the request is
-   * just today's attendance and there is nothing for a supervisor to approve. */
-  return { apply: true, disabled: false, fields: fields, blocked: [] };
+  if (blocked.length || unknown.length) {
+    return { apply: false, disabled: false, mode: "queued", fields: fields, blocked: blocked, unverified: unknown };
+  }
+  return { apply: true, mode: "apply", disabled: false, fields: fields, blocked: [], unverified: [] };
 }
 
 function _correctionSummary_(p) {
@@ -495,5 +523,5 @@ module.exports = {
   _identityDetailsSummary_, _payload_, _hash_, _literal_, _literalRow_, _storedPhone_,
   _phoneFromLink_, _publicProfile_, _profileHash_, _legacyProfileHashMatches_,
   _sameProfileRequest_, _correctionSummary_, _readableMatches_, _config_,
-  _correctionRules_, _correctionDiff_, _correctionDecision_,
+  _correctionRules_, _correctionDiff_, _correctionDecision_, setResidenceFallback,
 };

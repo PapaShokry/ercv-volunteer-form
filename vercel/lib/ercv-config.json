@@ -13,15 +13,15 @@
     "تفصيل"
   ],
   "CORRECTION": {
-    "AUTO_APPLY": false,
+    "AUTO_APPLY": true,
     "FIELDS": [
+      "fullName",
       "hasMembership",
       "membershipNumber",
       "issuingCenter",
       "currentGovernorate"
     ],
     "REVIEW_FIELDS": [
-      "fullName",
       "contactPhone",
       "whatsapp",
       "specialty",

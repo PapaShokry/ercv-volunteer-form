@@ -26,6 +26,7 @@ const KEY = {
   // residence keys are already an HMAC of the identity (see ercv-core), so the
   // map holds digests, never a national ID.
   residence: 'ercv:residence:v1',
+  residenceApproved: 'ercv:residence-approved:v1',
   headers: (s) => 'ercv:head:v2:' + s,
 };
 
@@ -180,6 +181,8 @@ async function invalidateIndex() {
 async function findMatches(identityNumber, opts) {
   const needle = core._match_(identityNumber);
   if (!needle) return [];
+  // Residence is part of the profile; load it before the profile is built.
+  try { await approvedResidenceMap(opts && opts.force); } catch (e) { /* not fatal: residence stays unknown */ }
   const index = await identityIndex(opts && opts.force);
   const key = indexKey(needle);
   const hits = [];
@@ -306,6 +309,47 @@ async function directAttendance(p, matches) {
  * reads everything back before reporting success. Phones and the residence
  * governorate are never written here: the transfer never writes them, so they
  * stay in the review queue. */
+/* #FFF2CC, the sheet's light yellow, as exact 8-bit fractions so Google stores
+ * the colour it is given instead of rounding it. */
+const HIGHLIGHT = { red: 1, green: 242 / 255, blue: 204 / 255 };
+const CORRECTION_COLUMN = { fullName: 2, membershipNumber: 5, issuingCenter: 6, currentGovernorate: 7 };
+
+/** Colour each changed cell and leave the previous value in a cell note, so the
+ * owner sees an automatic edit the moment he opens the tab. Best effort: the
+ * values are already written and verified, so a formatting failure is reported
+ * in the audit row rather than failing the volunteer's request. */
+async function markCorrection(sheetTitle, row, written, changes) {
+  if (!written.length) return true;
+  const m = await meta();
+  const info = (m.sheets || []).find((s) => s.title === sheetTitle);
+  if (!info) return false;
+  const stamp = core.Utilities.formatDate(new Date(), ERCV.TZ, 'yyyy-MM-dd HH:mm');
+  const requests = [];
+  for (const field of written) {
+    const col = CORRECTION_COLUMN[field];
+    if (!col) continue;
+    const range = {
+      sheetId: info.sheet_id,
+      startRowIndex: row - 1, endRowIndex: row,
+      startColumnIndex: col - 1, endColumnIndex: col,
+    };
+    requests.push({
+      repeatCell: { range, fields: 'userEnteredFormat.backgroundColor', cell: { userEnteredFormat: { backgroundColor: HIGHLIGHT } } },
+    });
+    const before = String(((changes[field] || {}).before) || '').slice(0, 160);
+    requests.push({
+      updateCells: {
+        range,
+        rows: [{ values: [{ note: 'قيمة سابقة: ' + (before || '(فارغ)') + '\n' + stamp + ' — تعديل تلقائي من المتطوع' }] }],
+        fields: 'note',
+      },
+    });
+  }
+  if (!requests.length) return true;
+  await sheets.batchUpdate(sourceId(), requests);
+  return true;
+}
+
 async function applyCorrection(p, matches, diff) {
   const same = matches.filter((m) => m.sheet === p.specialty);
   const other = matches.filter((m) => m.sheet !== p.specialty);
@@ -313,7 +357,8 @@ async function applyCorrection(p, matches, diff) {
     throw new Error('TRANSFER_CONFLICT');
   }
   const target = same[0];
-  const COLUMN = { fullName: 2, membershipNumber: 5, issuingCenter: 6, currentGovernorate: 7 };
+  const COLUMN = CORRECTION_COLUMN;
+  const changes = (diff && diff.changes) || {};
   const intended = {
     fullName: p.fullName,
     membershipNumber: p.hasMembership === true ? p.membershipNumber : '',
@@ -326,7 +371,7 @@ async function applyCorrection(p, matches, diff) {
 
   const written = [];
   for (const field of Object.keys(COLUMN)) {
-    if (!diff || !diff[field]) continue;
+    if (!changes[field]) continue;
     const cell = head[COLUMN[field] - 1];
     if (cell != null && String(cell).charAt(0) === '=') throw new Error('TRANSFER_CONFLICT');
     const a1 = sheets.range(target.sheet, columnLetter(COLUMN[field]) + target.row);
@@ -359,9 +404,77 @@ async function applyCorrection(p, matches, diff) {
   }
   const dayAfter = (await sheets.getValues(sourceId(), cellRange, 'FORMULA'))[0] || [];
   if (!(dayAfter[0] === 1 || String(dayAfter[0]) === '1')) throw new Error('ATTENDANCE_VERIFY');
+  let marked = false;
+  let markError = '';
+  try { marked = await markCorrection(target.sheet, target.row, written, changes); }
+  catch (e) { marked = false; markError = String((e && e.message) || e); }
   await invalidateIndex();
-  return { sheet: target.sheet, row: target.row, fields: written, attendance };
+  await approvedResidenceMap(true).catch(() => null);
+  return { sheet: target.sheet, row: target.row, fields: written, attendance, marked, markError };
 }
+
+/* ---- residence the supervisor approved -----------------------------------
+ * The residence tab is keyed by an HMAC of the identity whose secret lives in
+ * the Apps Script project, so it cannot be read directly from here. The value is
+ * still recoverable: the transfer module records the review receipt it came
+ * from, so a TRANSFERRED review row gives identity -> receipt -> residence.
+ * Cached under our own identity HMAC, so no national ID reaches Redis. */
+let approvedResidence = { at: 0, values: null };
+
+async function approvedResidenceMap(force) {
+  if (!force && approvedResidence.values && Date.now() - approvedResidence.at < TTL.residence * 1000) {
+    return approvedResidence.values;
+  }
+  if (secrets.enabled && !force) {
+    const cached = await redis.getJSON(KEY.residenceApproved);
+    if (cached && cached.values) {
+      approvedResidence = { at: Date.now(), values: cached.values };
+      return cached.values;
+    }
+  }
+  const [tab, review] = await Promise.all([
+    sheets.getValues(sourceId(), sheets.range(RESIDENCE_SHEET, 'A2:C'), 'FORMATTED_VALUE'),
+    sheets.batchGet(sourceId(), [
+      sheets.range(REVIEW, 'A2:A'), sheets.range(REVIEW, 'C2:C'), sheets.range(REVIEW, 'J2:J'),
+    ], 'FORMATTED_VALUE'),
+  ]);
+  const byReceipt = Object.create(null);
+  for (const row of tab || []) {
+    const receipt = row && row[2] != null ? String(row[2]).trim() : '';
+    const gov = row && row[1] != null ? String(row[1]).trim() : '';
+    if (receipt && gov) byReceipt[receipt] = gov;
+  }
+  const cell = (vr, i) => {
+    const rows = (vr && vr.values) || [];
+    const row = rows[i] || [];
+    return row[0] == null ? '' : String(row[0]).trim();
+  };
+  const receipts = review[0];
+  const statuses = review[1];
+  const identities = review[2];
+  const count = ((receipts && receipts.values) || []).length;
+  const values = Object.create(null);
+  for (let i = 0; i < count; i++) {
+    if (cell(statuses, i) !== 'TRANSFERRED') continue;
+    const receipt = cell(receipts, i);
+    const identity = cell(identities, i);
+    if (!receipt || !identity) continue;
+    const gov = byReceipt[receipt];
+    if (gov) values[indexKey(core._match_(identity))] = gov;
+  }
+  approvedResidence = { at: Date.now(), values };
+  if (secrets.enabled) await redis.setJSON(KEY.residenceApproved, { values }, TTL.residence);
+  return values;
+}
+
+/** Sync getter the profile uses: '' when the approved residence is unknown. */
+function approvedResidenceFor(identity) {
+  if (!approvedResidence.values) return '';
+  const key = indexKey(core._match_(identity));
+  return approvedResidence.values[key] || '';
+}
+
+core.setResidenceFallback(approvedResidenceFor);
 
 /** Residence prefill: only when ERCV_RESIDENCE_HMAC_SECRET is configured. */
 async function residenceReader(key) {
@@ -389,5 +502,5 @@ function config() { return core._config_(); }
 module.exports = {
   ERCV, REVIEW, sourceId, columnLetter, meta, headerRow, validateSourceHeaders,
   assertReady, identityIndex, indexKey, invalidateMeta, invalidateIndex, findMatches, oldRequest, appendReview,
-  directAttendance, applyCorrection, residenceReader, config,
+  directAttendance, applyCorrection, residenceReader, approvedResidenceMap, config,
 };
