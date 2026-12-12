@@ -21,12 +21,12 @@
     :root { --red:#b5122b; --red-dark:#8e0d21; --ink:#252525; --muted:#6b6870; --line:#e5dfe1; --soft:#fff5f6; }
     * { box-sizing:border-box; }
     html,body { margin:0; min-height:100%; background:#faf8f8; color:var(--ink); }
-    body { font-family:Amiri,"Times New Roman",serif; font-size:18px; line-height:1.55; }
+    body { font-family:Amiri,"Times New Roman",serif; font-size:18px; line-height:1.55; min-height:100vh; display:flex; flex-direction:column; }
     header { background:#fff; border-bottom:4px solid var(--red); padding:22px 0 16px; }
     .shell { width:min(100%,760px); margin:0 auto; padding:0 16px; }
     .brand h1 { margin:0; color:var(--red); font-size:24px; line-height:1.15; }
     .brand p { margin:3px 0 0; font-family:"Times New Roman",serif; font-size:14px; color:var(--muted); direction:ltr; text-align:right; }
-    main { display:flex; align-items:center; justify-content:center; padding:40px 0 56px; }
+    main { flex:1; display:flex; align-items:center; justify-content:center; padding:32px 0 56px; }
     .card { background:#fff; border:1px solid var(--line); border-radius:14px; padding:26px 20px; box-shadow:0 4px 15px rgba(75,20,30,.04); text-align:center; width:100%; }
     .card h2 { color:var(--red-dark); margin:0 0 6px; font-size:23px; }
     .card p { margin:0 0 6px; color:var(--muted); }
