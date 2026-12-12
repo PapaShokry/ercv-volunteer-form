@@ -16,6 +16,14 @@ without changes.
 
 **Live:** https://ercv-volunteer-form-58xi.vercel.app
 
+The public link that has been shared with volunteers,
+`https://papashokry.github.io/ercv-volunteer-form/`, is now a redirect to that address:
+the root `index.html` sends the visitor on with a meta refresh, a canonical link and a
+script, and carries an Arabic fallback button for anyone whose browser blocks both. The
+old Apps Script form is kept unchanged in
+[legacy/apps-script-form](legacy/apps-script-form/), and reverting the commit that
+replaced the root page restores it.
+
 | Phone (390 x 844) | Laptop (1440 x 900) |
 | --- | --- |
 | <img src="docs/screenshots/phone-stage-1.png" width="300" alt="Identity stage on a phone: type of identity, national ID field, and a pinned Next button"> | <img src="docs/screenshots/laptop-stage-2.png" width="700" alt="Data stage on a laptop: two-column field grid, date and specialty side by side, right to left"> |
