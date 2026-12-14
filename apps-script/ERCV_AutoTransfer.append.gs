@@ -1,4 +1,17 @@
 /* =====================================================================
+ * SUPERSEDED - DO NOT INSTALL
+ * ---------------------------------------------------------------------
+ * This patch is not needed. ERCV_AT_setup in ERCV_AutoTransfer.gs already
+ * installs a one-minute trigger on _ERCV_AT_retryApprovedQueue_, and that
+ * trigger drained the whole backlog on its own.
+ *
+ * Do not paste this file on top of a working module. Its five-minute sweep
+ * would put a second scheduler on the same queue alongside the built-in
+ * retry trigger, which only wastes quota and makes the two fight over the
+ * script lock. The file is kept for reference only.
+ * ===================================================================== */
+
+/* =====================================================================
  * ERCV transfer backlog patch — append-only
  * ---------------------------------------------------------------------
  * Paste this whole file at the END of ERCV_AutoTransfer.gs. It adds four
