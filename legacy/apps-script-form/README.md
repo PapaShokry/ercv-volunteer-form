@@ -4,6 +4,17 @@ This folder holds the original static page that used to be served at the repo ro
 `https://papashokry.github.io/ercv-volunteer-form/`. It is kept for two reasons: it is
 the page that has been in use since November, and reverting one commit brings it back.
 
+## Files here
+
+| File | What it is |
+| --- | --- |
+| `Code.gs` | The original `Code.gs` exactly as it was given to us, untouched: the config object, the validation, the review sheet setup, the endpoints, and the original `doGet` that served `Index`. |
+| `Code.with-redirect.gs` | The same file with **only** `doGet` replaced, so the public link opens the app on Vercel. Everything else is byte-identical to `Code.gs`. |
+| `index.html` | The old front end, for reference. |
+
+`Code.with-redirect.gs` is what to paste into the Apps Script editor if the project's
+`Code.gs` has to be restored and the editor's version history is not available.
+
 ## What it is
 
 - `index.html`: the Apps Script client. It calls the deployed Apps Script web app
